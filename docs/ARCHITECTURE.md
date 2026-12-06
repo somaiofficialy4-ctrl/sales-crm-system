@@ -62,6 +62,25 @@ Sales: authorized customer and sales operations.
 
 All permissions must be enforced by the backend.
 
+### Batch 02 permission matrix
+
+| Operation | Admin | Manager | Sales |
+|---|---|---|---|
+| Read business profile | Yes | Yes | Yes |
+| Update business profile | Yes | No | No |
+| Read customers and contacts | Yes | Yes | Yes |
+| Create customers and contacts | Yes | Yes | Yes |
+| Edit active customers and contacts | Yes | Yes | Yes |
+| Archive customers and contacts | Yes | Yes | No |
+| Permanent deletion | No | No | No |
+
+Archived records are read-only. Contacts belonging to
+archived customers cannot be modified or archived.
+All mutations require authentication and CSRF protection.
+Customer and contact access is scoped to the configured business.
+Successful mutations are recorded in the audit log.
+
+
 ## AI integration
 
 Disabled by default.

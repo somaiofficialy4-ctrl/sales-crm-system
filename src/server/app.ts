@@ -317,6 +317,402 @@ export function createApp(db: DatabaseSync) {
     res.json({ authorized: true });
   });
 
+  // Business Management Endpoints
+  const currencyCodes = new Set([
+    'AED', 'AFN', 'ALL', 'AMD', 'ANG', 'AOA', 'ARS', 'AUD', 'AWG', 'AZN',
+    'BAM', 'BBD', 'BDT', 'BGN', 'BHD', 'BIF', 'BMD', 'BND', 'BOB', 'BOV',
+    'BRL', 'BSD', 'BTN', 'BWP', 'BYN', 'BZD', 'CAD', 'CDF', 'CHE', 'CHF',
+    'CHW', 'CLF', 'CLP', 'CNY', 'COP', 'COU', 'CRC', 'CUC', 'CUP', 'CVE',
+    'CZK', 'DJF', 'DKK', 'DOP', 'DZD', 'EGP', 'ERN', 'ETB', 'EUR', 'FJD',
+    'FKP', 'GBP', 'GEL', 'GHS', 'GIP', 'GMD', 'GNF', 'GTQ', 'GYD', 'HKD',
+    'HNL', 'HRK', 'HTG', 'HUF', 'IDR', 'ILS', 'INR', 'IQD', 'IRR', 'ISK',
+    'JMD', 'JOD', 'JPY', 'KES', 'KGS', 'KHR', 'KMF', 'KPW', 'KRW', 'KWD',
+    'KYD', 'KZT', 'LAK', 'LBP', 'LKR', 'LRD', 'LSL', 'LYD', 'MAD', 'MDL',
+    'MGA', 'MKD', 'MMK', 'MNT', 'MOP', 'MRU', 'MUR', 'MVR', 'MWK', 'MXN',
+    'MXV', 'MYR', 'MZN', 'NAD', 'NGN', 'NIO', 'NOK', 'NPR', 'NZD', 'OMR',
+    'PAB', 'PEN', 'PGK', 'PHP', 'PKR', 'PLN', 'PYG', 'QAR', 'RON', 'RSD',
+    'RUB', 'RWF', 'SAR', 'SBD', 'SCR', 'SDG', 'SEK', 'SGD', 'SHP', 'SLE',
+    'SLL', 'SOS', 'SRD', 'SSP', 'STN', 'SVC', 'SYP', 'SZL', 'THB', 'TJS',
+    'TMT', 'TND', 'TOP', 'TRY', 'TTD', 'TWD', 'TZS', 'UAH', 'UGX', 'USD',
+    'USN', 'UYI', 'UYU', 'UYW', 'UZS', 'VED', 'VES', 'VND', 'VUV', 'WST',
+    'XAF', 'XAG', 'XAU', 'XBA', 'XBB', 'XBC', 'XBD', 'XCD', 'XDR', 'XOF',
+    'XPD', 'XPF', 'XPT', 'XSU', 'XTS', 'XUA', 'XXX', 'YER', 'ZAR', 'ZMW',
+    'ZWG'
+  ]);
+
+  const businessSchema = z.object({
+    name: z.string().trim().min(1).max(255),
+    email: z.string().trim().email().max(254).optional(),
+    phone: z.string().trim().max(50).optional(),
+    address: z.string().trim().max(255).optional(),
+    currency: z.string().trim().max(3).transform(value => value.toUpperCase())
+      .refine(value => currencyCodes.has(value), 'Invalid currency code')
+      .optional()
+  }).strict();
+
+  app.get('/api/business', (req, res) => {
+    const session = getSession(req);
+    if (!session) { res.status(401).json({ error: 'Not authenticated' }); return; }
+    const row = db.prepare('SELECT * FROM businesses LIMIT 1').get();
+    if (!row) { res.status(404).json({ error: 'Business not found' }); return; }
+    res.json(row);
+  });
+
+  app.put('/api/business', (req, res) => {
+    const session = getSession(req);
+    if (!session) { res.status(401).json({ error: 'Not authenticated' }); return; }
+    if (session.role !== 'admin') { res.status(403).json({ error: 'Forbidden' }); return; }
+    if (req.get('x-csrf-token') !== session.csrf_token) { res.status(403).json({ error: 'Invalid CSRF token' }); return; }
+    const parsed = businessSchema.safeParse(req.body);
+    if (!parsed.success) { res.status(400).json({ error: 'Invalid business data' }); return; }
+    const { name, email, phone, address, currency } = parsed.data;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const existing = db.prepare('SELECT id FROM businesses LIMIT 1').get();
+      if (existing) {
+        db.prepare(`
+          UPDATE businesses SET name = ?, email = ?, phone = ?, address = ?, currency = ? WHERE id = ?
+        `).run(name, email ?? null, phone ?? null, address ?? null, currency ?? null, existing.id);
+        audit(session.id, 'business_updated');
+      } else {
+        const id = randomUUID();
+        db.prepare(`
+          INSERT INTO businesses (id, name, email, phone, address, currency, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+        `).run(id, name, email ?? null, phone ?? null, address ?? null, currency ?? null, new Date().toISOString());
+        audit(session.id, 'business_created');
+      }
+      db.exec('COMMIT');
+    } catch (e) { db.exec('ROLLBACK'); throw e; }
+    res.json({ message: 'Business saved' });
+  });
+
+  // Customer Management Endpoints
+  const customerSchema = z.object({
+    type: z.enum(['individual', 'company']),
+    name: z.string().trim().min(1).max(255),
+    email: z.string().email().optional(),
+    phone: z.string().max(50).optional(),
+    address: z.string().max(255).optional()
+  }).strict();
+
+  const customerListQuerySchema = z.object({
+    search: z.string().max(255).default(''),
+    type: z.enum(['individual', 'company']).optional(),
+    archived: z.enum(['0', '1']).default('0'),
+    page: z.coerce.number().int().min(1).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(20)
+  }).strict();
+  const customerIdSchema = z.string().uuid();
+
+  app.post('/api/customers', (req, res) => {
+    const session = getSession(req);
+    if (!session) { res.status(401).json({ error: 'Not authenticated' }); return; }
+    if (req.get('x-csrf-token') !== session.csrf_token) { res.status(403).json({ error: 'Invalid CSRF token' }); return; }
+    const parsed = customerSchema.safeParse(req.body);
+    if (!parsed.success) { res.status(400).json({ error: 'Invalid customer data' }); return; }
+    const { type, name, email, phone, address } = parsed.data;
+    const business = db.prepare('SELECT id FROM businesses LIMIT 1').get();
+    if (!business) { res.status(400).json({ error: 'Business not configured' }); return; }
+    const id = randomUUID();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare(`
+        INSERT INTO customers (id, business_id, type, name, email, phone, address, archived, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
+      `).run(id, business.id, type, name, email ?? null, phone ?? null, address ?? null, new Date().toISOString());
+      audit(session.id, 'customer_created');
+      db.exec('COMMIT');
+    } catch (e) { db.exec('ROLLBACK'); throw e; }
+    res.status(201).json({ id });
+  });
+
+  app.get('/api/customers', (req, res) => {
+    const session = getSession(req);
+    if (!session) { res.status(401).json({ error: 'Not authenticated' }); return; }
+    const parsedQuery = customerListQuerySchema.safeParse(req.query);
+    if (!parsedQuery.success) {
+      res.status(400).json({ error: 'Invalid customer query' });
+      return;
+    }
+    const { search, type, archived, page, limit } = parsedQuery.data;
+    const business = db.prepare('SELECT id FROM businesses LIMIT 1').get();
+    if (!business) { res.status(400).json({ error: 'Business not configured' }); return; }
+    const filter = `business_id = ? AND archived = ? AND name LIKE ? AND (? IS NULL OR type = ?)`;
+    const total = Number(db.prepare(`SELECT COUNT(*) AS total FROM customers WHERE ${filter}`)
+      .get(business.id, archived, `%${search}%`, type ?? null, type ?? null)?.total ?? 0);
+    const pageCount = Math.max(1, Math.ceil(total / limit));
+    const currentPage = Math.min(page, pageCount);
+    const offset = (currentPage - 1) * limit;
+    const rows = db.prepare(`
+      SELECT * FROM customers
+      WHERE business_id = ?
+        AND archived = ?
+        AND name LIKE ?
+        AND (? IS NULL OR type = ?)
+      ORDER BY created_at DESC, id DESC
+      LIMIT ? OFFSET ?
+    `).all(business.id, archived, `%${search}%`, type ?? null, type ?? null, limit, offset);
+    res.json({ customers: rows, page: currentPage, limit, total, pageCount });
+  });
+
+  app.get('/api/customers/:id', (req, res) => {
+    const session = getSession(req);
+    if (!session) { res.status(401).json({ error: 'Not authenticated' }); return; }
+    if (!customerIdSchema.safeParse(req.params.id).success) {
+      res.status(400).json({ error: 'Invalid customer ID' });
+      return;
+    }
+    const row = db.prepare(`
+      SELECT * FROM customers
+      WHERE id = ? AND business_id = (SELECT id FROM businesses LIMIT 1)
+    `).get(req.params.id);
+    if (!row) { res.status(404).json({ error: 'Customer not found' }); return; }
+    res.json(row);
+  });
+
+  app.put('/api/customers/:id', (req, res) => {
+    const session = getSession(req);
+    if (!session) { res.status(401).json({ error: 'Not authenticated' }); return; }
+    if (req.get('x-csrf-token') !== session.csrf_token) { res.status(403).json({ error: 'Invalid CSRF token' }); return; }
+    if (!customerIdSchema.safeParse(req.params.id).success) {
+      res.status(400).json({ error: 'Invalid customer ID' });
+      return;
+    }
+    const parsed = customerSchema.safeParse(req.body);
+    if (!parsed.success) { res.status(400).json({ error: 'Invalid customer data' }); return; }
+    const { type, name, email, phone, address } = parsed.data;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const existing = db.prepare(`
+        SELECT archived FROM customers
+        WHERE id = ? AND business_id = (SELECT id FROM businesses LIMIT 1)
+      `).get(req.params.id);
+      if (!existing) {
+        db.exec('ROLLBACK');
+        res.status(404).json({ error: 'Customer not found' });
+        return;
+      }
+      if (existing.archived) {
+        db.exec('ROLLBACK');
+        res.status(409).json({ error: 'Cannot update archived customer' });
+        return;
+      }
+      db.prepare(`
+        UPDATE customers SET type = ?, name = ?, email = ?, phone = ?, address = ?
+        WHERE id = ? AND business_id = (SELECT id FROM businesses LIMIT 1)
+      `).run(type, name, email ?? null, phone ?? null, address ?? null, req.params.id);
+      audit(session.id, 'customer_updated');
+      db.exec('COMMIT');
+    } catch (e) { db.exec('ROLLBACK'); throw e; }
+    res.json({ message: 'Customer updated' });
+  });
+
+  app.post('/api/customers/:id/archive', (req, res) => {
+    const session = getSession(req);
+    if (!session) { res.status(401).json({ error: 'Not authenticated' }); return; }
+    if (session.role !== 'admin' && session.role !== 'manager') {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    if (req.get('x-csrf-token') !== session.csrf_token) { res.status(403).json({ error: 'Invalid CSRF token' }); return; }
+    if (!customerIdSchema.safeParse(req.params.id).success) {
+      res.status(400).json({ error: 'Invalid customer ID' });
+      return;
+    }
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const existing = db.prepare(`
+        SELECT archived FROM customers
+        WHERE id = ? AND business_id = (SELECT id FROM businesses LIMIT 1)
+      `).get(req.params.id);
+      if (!existing) {
+        db.exec('ROLLBACK');
+        res.status(404).json({ error: 'Customer not found' });
+        return;
+      }
+      if (existing.archived) {
+        db.exec('ROLLBACK');
+        res.status(409).json({ error: 'Customer already archived' });
+        return;
+      }
+      db.prepare(`
+        UPDATE customers SET archived = 1
+        WHERE id = ? AND business_id = (SELECT id FROM businesses LIMIT 1)
+      `).run(req.params.id);
+      audit(session.id, 'customer_archived');
+      db.exec('COMMIT');
+    } catch (e) { db.exec('ROLLBACK'); throw e; }
+    res.json({ message: 'Customer archived' });
+  });
+
+  // Contact Management Endpoints
+  const contactSchema = z.object({
+    customer_id: z.string().uuid(),
+    name: z.string().trim().min(1).max(255),
+    email: z.string().email().optional(),
+    phone: z.string().max(50).optional(),
+    position: z.string().max(100).optional()
+  }).strict();
+  const contactListQuerySchema = z.object({
+    customerId: z.string().uuid().optional(),
+    archived: z.enum(['0', '1']).default('0')
+  }).strict();
+  const contactIdSchema = z.string().uuid();
+
+  app.post('/api/contacts', (req, res) => {
+    const session = getSession(req);
+    if (!session) { res.status(401).json({ error: 'Not authenticated' }); return; }
+    if (req.get('x-csrf-token') !== session.csrf_token) { res.status(403).json({ error: 'Invalid CSRF token' }); return; }
+    const parsed = contactSchema.safeParse(req.body);
+    if (!parsed.success) { res.status(400).json({ error: 'Invalid contact data' }); return; }
+    const { customer_id, name, email, phone, position } = parsed.data;
+    const id = randomUUID();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const cust = db.prepare(`
+        SELECT id, archived FROM customers
+        WHERE id = ? AND business_id = (SELECT id FROM businesses LIMIT 1)
+      `).get(customer_id);
+      if (!cust) {
+        db.exec('ROLLBACK');
+        res.status(400).json({ error: 'Customer not found' });
+        return;
+      }
+      if (cust.archived) {
+        db.exec('ROLLBACK');
+        res.status(400).json({ error: 'Cannot add contact to archived customer' });
+        return;
+      }
+      db.prepare(`
+        INSERT INTO contacts (id, customer_id, name, email, phone, position, archived, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, 0, ?)
+      `).run(id, customer_id, name, email ?? null, phone ?? null, position ?? null, new Date().toISOString());
+      audit(session.id, 'contact_created');
+      db.exec('COMMIT');
+    } catch (e) { db.exec('ROLLBACK'); throw e; }
+    res.status(201).json({ id });
+  });
+
+  app.get('/api/contacts', (req, res) => {
+    const session = getSession(req);
+    if (!session) { res.status(401).json({ error: 'Not authenticated' }); return; }
+    const parsedQuery = contactListQuerySchema.safeParse(req.query);
+    if (!parsedQuery.success) { res.status(400).json({ error: 'Invalid contact query' }); return; }
+    const { customerId, archived } = parsedQuery.data;
+    const rows = customerId
+      ? db.prepare(`
+          SELECT contacts.* FROM contacts
+          JOIN customers ON customers.id = contacts.customer_id
+          WHERE contacts.customer_id = ?
+            AND contacts.archived = ?
+            AND customers.business_id = (SELECT id FROM businesses LIMIT 1)
+        `).all(customerId, Number(archived))
+      : db.prepare(`
+          SELECT contacts.* FROM contacts
+          JOIN customers ON customers.id = contacts.customer_id
+          WHERE contacts.archived = ?
+            AND customers.business_id = (SELECT id FROM businesses LIMIT 1)
+        `).all(Number(archived));
+    res.json({ contacts: rows });
+  });
+
+  app.get('/api/contacts/:id', (req, res) => {
+    const session = getSession(req);
+    if (!session) { res.status(401).json({ error: 'Not authenticated' }); return; }
+    if (!contactIdSchema.safeParse(req.params.id).success) { res.status(400).json({ error: 'Invalid contact ID' }); return; }
+    const row = db.prepare(`
+      SELECT contacts.* FROM contacts
+      JOIN customers ON customers.id = contacts.customer_id
+      WHERE contacts.id = ?
+        AND customers.business_id = (SELECT id FROM businesses LIMIT 1)
+    `).get(req.params.id);
+    if (!row) { res.status(404).json({ error: 'Contact not found' }); return; }
+    res.json(row);
+  });
+
+  app.put('/api/contacts/:id', (req, res) => {
+    const session = getSession(req);
+    if (!session) { res.status(401).json({ error: 'Not authenticated' }); return; }
+    if (req.get('x-csrf-token') !== session.csrf_token) { res.status(403).json({ error: 'Invalid CSRF token' }); return; }
+    if (!contactIdSchema.safeParse(req.params.id).success) { res.status(400).json({ error: 'Invalid contact ID' }); return; }
+    const parsed = contactSchema.omit({ customer_id: true }).safeParse(req.body);
+    if (!parsed.success) { res.status(400).json({ error: 'Invalid contact data' }); return; }
+    const { name, email, phone, position } = parsed.data;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const current = db.prepare(`
+        SELECT contacts.archived, customers.archived AS customer_archived
+        FROM contacts JOIN customers ON customers.id = contacts.customer_id
+        WHERE contacts.id = ?
+          AND customers.business_id = (SELECT id FROM businesses LIMIT 1)
+      `).get(req.params.id);
+      if (!current) {
+        db.exec('ROLLBACK');
+        res.status(404).json({ error: 'Contact not found' });
+        return;
+      }
+      if (current.archived || current.customer_archived) {
+        db.exec('ROLLBACK');
+        res.status(409).json({ error: 'Cannot update archived contact or customer' });
+        return;
+      }
+      db.prepare(`
+        UPDATE contacts SET name = ?, email = ?, phone = ?, position = ?
+        WHERE id = ? AND EXISTS (
+          SELECT 1 FROM customers
+          WHERE customers.id = contacts.customer_id
+            AND customers.business_id = (SELECT id FROM businesses LIMIT 1)
+        )
+      `).run(name, email ?? null, phone ?? null, position ?? null, req.params.id);
+      audit(session.id, 'contact_updated');
+      db.exec('COMMIT');
+    } catch (e) { db.exec('ROLLBACK'); throw e; }
+    res.json({ message: 'Contact updated' });
+  });
+
+  app.post('/api/contacts/:id/archive', (req, res) => {
+    const session = getSession(req);
+    if (!session) { res.status(401).json({ error: 'Not authenticated' }); return; }
+    if (session.role !== 'admin' && session.role !== 'manager') {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    if (req.get('x-csrf-token') !== session.csrf_token) { res.status(403).json({ error: 'Invalid CSRF token' }); return; }
+    if (!contactIdSchema.safeParse(req.params.id).success) { res.status(400).json({ error: 'Invalid contact ID' }); return; }
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const current = db.prepare(`
+        SELECT contacts.archived, customers.archived AS customer_archived
+        FROM contacts JOIN customers ON customers.id = contacts.customer_id
+        WHERE contacts.id = ?
+          AND customers.business_id = (SELECT id FROM businesses LIMIT 1)
+      `).get(req.params.id);
+      if (!current) {
+        db.exec('ROLLBACK');
+        res.status(404).json({ error: 'Contact not found' });
+        return;
+      }
+      if (current.archived || current.customer_archived) {
+        db.exec('ROLLBACK');
+        res.status(409).json({ error: 'Cannot archive archived contact or customer' });
+        return;
+      }
+      db.prepare(`
+        UPDATE contacts SET archived = 1
+        WHERE id = ? AND EXISTS (
+          SELECT 1 FROM customers
+          WHERE customers.id = contacts.customer_id
+            AND customers.business_id = (SELECT id FROM businesses LIMIT 1)
+        )
+      `).run(req.params.id);
+      audit(session.id, 'contact_archived');
+      db.exec('COMMIT');
+    } catch (e) { db.exec('ROLLBACK'); throw e; }
+    res.json({ message: 'Contact archived' });
+  });
+
+  // Fallback for unknown API routes
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'Endpoint not found' });
   });

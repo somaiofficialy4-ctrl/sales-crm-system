@@ -213,10 +213,159 @@ try {
 
   pass('No browser-accessible authentication token');
 
-  await page.reload();
-  await dashboard();
+  await page.getByRole('link', { name: 'Business Profile' }).click();
+  await page.getByRole('heading', { name: 'Create business profile' }).waitFor();
+  await page.getByRole('button', { name: 'Create profile' }).click();
+  await page.getByRole('alert').filter({ hasText: 'Enter a business name.' }).waitFor();
+  pass('Business profile required-field validation');
 
-  pass('Session survives page refresh');
+  await page.getByLabel('Business name').fill('Synthetic Browser Business');
+  await page.getByLabel('Email', { exact: false }).last().fill('office@example.test');
+  await page.getByLabel('Phone').fill('+1 555 0101');
+  await page.getByLabel('Address').fill('1 Synthetic Road');
+  await page.getByLabel('Currency').fill('usd');
+  await page.getByRole('button', { name: 'Create profile' }).click();
+  await page.getByRole('status').filter({ hasText: 'Business profile saved successfully.' }).waitFor();
+  await page.getByRole('heading', { name: 'Synthetic Browser Business' }).waitFor();
+  await page.getByText('USD', { exact: true }).waitFor();
+  pass('Administrator creates profile with CSRF-protected API');
+
+  await page.getByRole('button', { name: 'Edit profile' }).click();
+  await page.getByLabel('Business name').fill('Synthetic Browser Business Updated');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await page.getByRole('heading', { name: 'Synthetic Browser Business Updated' }).waitFor();
+  pass('Administrator edits business profile');
+
+  await page.reload();
+  await page.getByRole('heading', { name: 'Business Profile', exact: true }).waitFor();
+  await page.getByRole('heading', { name: 'Synthetic Browser Business Updated' }).waitFor();
+
+  pass('Session and business profile survive page refresh');
+
+  await page.getByRole('link', { name: 'Customers', exact: true }).click();
+  await page.getByRole('heading', { name: 'Customers', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Add customer' }).first().click();
+  await page.locator('#customer-type').selectOption('company');
+  await page.locator('#customer-name').fill('Synthetic Customer One');
+  await page.getByLabel('Email', { exact: true }).fill('customer-one@example.test');
+  await page.getByLabel('Phone').fill('+1 555 0110');
+  await page.getByLabel('Address').fill('10 Synthetic Avenue');
+  await page.getByRole('button', { name: 'Create customer' }).click();
+  await page.getByRole('status').filter({ hasText: 'Customer created successfully.' }).waitFor();
+  await page.getByRole('cell', { name: 'customer-one@example.test' }).waitFor();
+  await page.getByRole('cell', { name: 'company', exact: true }).waitFor();
+  pass('Create company customer through authenticated CSRF-protected API');
+
+  const firstRow = page.getByRole('row').filter({ hasText: 'Synthetic Customer One' });
+  await firstRow.getByRole('button', { name: 'Edit' }).click();
+  await page.locator('#customer-name').fill('Synthetic Customer Updated');
+  await page.locator('#customer-type').selectOption('individual');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await page.getByRole('row').filter({ hasText: 'Synthetic Customer Updated' }).waitFor();
+  await page.getByRole('cell', { name: 'individual', exact: true }).waitFor();
+  pass('Edit customer details and customer type');
+
+  await page.getByRole('button', { name: 'Add customer' }).first().click();
+  await page.locator('#customer-name').fill('Another Synthetic Person');
+  await page.getByRole('button', { name: 'Create customer' }).click();
+  await page.getByRole('status').filter({ hasText: 'Customer created successfully.' }).waitFor();
+  await page.getByLabel('Search customers').fill('Another Synthetic');
+  await page.getByRole('row').filter({ hasText: 'Another Synthetic Person' }).waitFor();
+  await page.getByRole('row').filter({ hasText: 'Synthetic Customer Updated' }).waitFor({ state: 'detached' });
+  pass('Search customer directory');
+
+  await page.getByLabel('Search customers').fill('Synthetic Customer Updated');
+  const archiveRow = page.getByRole('row').filter({ hasText: 'Synthetic Customer Updated' });
+  let archivePrompt = '';
+  page.once('dialog', async dialog => {
+    archivePrompt = dialog.message();
+    await dialog.accept();
+  });
+  await archiveRow.getByRole('button', { name: 'Archive' }).click();
+  assert.match(archivePrompt, /Archive Synthetic Customer Updated/);
+  await page.getByRole('status').filter({ hasText: 'Customer archived.' }).waitFor();
+  await page.getByRole('button', { name: 'archived', exact: true }).click();
+  await page.getByRole('row').filter({ hasText: 'Synthetic Customer Updated' }).waitFor();
+  const archivedRow = page.getByRole('row').filter({ hasText: 'Synthetic Customer Updated' });
+  assert.equal(await archivedRow.getByRole('button', { name: 'Edit' }).count(), 0);
+  assert.equal(await archivedRow.getByRole('button', { name: 'Archive' }).count(), 0);
+  await archivedRow.getByRole('button', { name: 'View' }).click();
+  await page.getByText('Archived · read only').waitFor();
+  pass('Confirm archive and verify archived customer is read-only');
+
+  await page.getByRole('link', { name: 'Contacts', exact: true }).click();
+  await page.getByRole('heading', { name: 'Contacts', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Add contact', exact: true }).first().click();
+  await page.locator('#contact-customer').selectOption({ label: 'Another Synthetic Person' });
+  await page.locator('#contact-name').fill('Synthetic Contact One');
+  await page.locator('#contact-email').fill('contact-one@example.test');
+  await page.locator('#contact-phone').fill('+1 555 0120');
+  await page.locator('#contact-position').fill('Synthetic Buyer');
+  await page.getByRole('button', { name: 'Create contact', exact: true }).click();
+  await page.getByRole('status').filter({ hasText: 'Contact created successfully.' }).waitFor();
+  const contactRow = page.getByRole('row').filter({ hasText: 'Synthetic Contact One' });
+  await contactRow.waitFor();
+  await contactRow.getByRole('cell', { name: 'Another Synthetic Person', exact: true }).waitFor();
+  pass('Create contact associated with customer through authenticated CSRF-protected API');
+
+  await contactRow.getByRole('button', { name: 'Edit', exact: true }).click();
+  await page.locator('#contact-name').fill('Synthetic Contact Updated');
+  await page.locator('#contact-position').fill('Synthetic Director');
+  await page.getByRole('button', { name: 'Save changes', exact: true }).click();
+  const updatedContactRow = page.getByRole('row').filter({ hasText: 'Synthetic Contact Updated' });
+  await updatedContactRow.waitFor();
+  await updatedContactRow.getByRole('cell', { name: 'Synthetic Director' }).waitFor();
+  pass('Edit contact details');
+
+  await page.locator('#contact-customer-filter').selectOption({ label: 'Synthetic Customer Updated (archived)' });
+  await page.getByText('No contacts yet').waitFor();
+  await page.locator('#contact-customer-filter').selectOption({ label: 'All customers' });
+  await updatedContactRow.waitFor();
+  await page.locator('#contact-customer-filter').selectOption({ label: 'Another Synthetic Person' });
+  await updatedContactRow.waitFor();
+  await page.locator('#contact-customer-filter').selectOption({ label: 'All customers' });
+  pass('Filter contact directory by customer');
+
+  let contactArchivePrompt = '';
+  page.once('dialog', async dialog => {
+    contactArchivePrompt = dialog.message();
+    await dialog.accept();
+  });
+  await updatedContactRow.getByRole('button', { name: 'Archive', exact: true }).click();
+  assert.match(contactArchivePrompt, /Archive Synthetic Contact Updated/);
+  await page.getByRole('status').filter({ hasText: 'Contact archived successfully.' }).waitFor();
+  await page.getByRole('button', { name: 'archived', exact: true }).click();
+  const archivedContactRow = page.getByRole('row').filter({ hasText: 'Synthetic Contact Updated' });
+  await archivedContactRow.waitFor();
+  assert.equal(await archivedContactRow.getByRole('button', { name: 'Edit', exact: true }).count(), 0);
+  assert.equal(await archivedContactRow.getByRole('button', { name: 'Archive', exact: true }).count(), 0);
+  await archivedContactRow.getByRole('button', { name: 'View', exact: true }).click();
+  await page.getByText('Read only · Archived contact').waitFor();
+  pass('Confirm contact archive and verify archived contact is read-only');
+
+  await page.getByRole('button', { name: 'active', exact: true }).click();
+  await page.getByRole('button', { name: 'Add contact', exact: true }).first().click();
+  await page.locator('#contact-customer').selectOption({ label: 'Another Synthetic Person' });
+  await page.locator('#contact-name').fill('Synthetic Parent Protected Contact');
+  await page.getByRole('button', { name: 'Create contact', exact: true }).click();
+  await page.getByRole('status').filter({ hasText: 'Contact created successfully.' }).waitFor();
+  await page.getByRole('row').filter({ hasText: 'Synthetic Parent Protected Contact' }).waitFor();
+  await page.getByRole('link', { name: 'Customers', exact: true }).click();
+  await page.getByLabel('Search customers').fill('Another Synthetic Person');
+  const parentRow = page.getByRole('row').filter({ hasText: 'Another Synthetic Person' });
+  page.once('dialog', dialog => dialog.accept());
+  await parentRow.getByRole('button', { name: 'Archive', exact: true }).click();
+  await page.getByRole('status').filter({ hasText: 'Customer archived.' }).waitFor();
+  await page.getByRole('link', { name: 'Contacts', exact: true }).click();
+  const parentProtectedRow = page.getByRole('row').filter({ hasText: 'Synthetic Parent Protected Contact' });
+  await parentProtectedRow.getByText('Archived · read only').waitFor();
+  assert.equal(await parentProtectedRow.getByRole('button', { name: 'Edit', exact: true }).count(), 0);
+  assert.equal(await parentProtectedRow.getByRole('button', { name: 'Archive', exact: true }).count(), 0);
+  await page.getByRole('button', { name: 'Add contact', exact: true }).first().click();
+  const customerOptions = await page.locator('#contact-customer option').allTextContents();
+  assert.equal(customerOptions.some(option => option.includes('Synthetic Customer Updated')), false);
+  assert.equal(customerOptions.some(option => option.includes('Another Synthetic Person')), false);
+  pass('Archived parent customer protects associated contacts and blocks new association');
 
   async function checkLayout(width, height) {
     await page.setViewportSize({ width, height });
@@ -320,9 +469,9 @@ try {
 
   pass('No uncaught browser JavaScript errors');
 
-  assert.equal(passed, 16);
+  assert.equal(passed, 28);
 
-  console.log(`BROWSER E2E: ${passed}/16 PASS`);
+  console.log(`BROWSER E2E: ${passed}/28 PASS`);
 
   await context.close();
 

@@ -70,3 +70,14 @@ Implement only the assigned scope.
 Run relevant validation.
 If the same operation fails twice, stop and report.
 Summarize changed files, test results and limitations.
+
+
+## Goose execution workflow
+
+Before implementation, read docs/GOOSE-WORKFLOW.md.
+
+Follow the context management, security, validation
+and continuation requirements defined there.
+
+Use docs/GOOSE-CHECKPOINT.md to preserve task progress.
+Never resume blindly after a failed validation.

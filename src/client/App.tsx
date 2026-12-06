@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Routes, Route, Navigate } from 'react-router-dom';
+import { Routes, Route, Navigate, NavLink } from 'react-router-dom';
 
 import Dashboard from './pages/Dashboard';
+import BusinessProfile from './pages/BusinessProfile';
+import Customers from './pages/Customers';
+import Contacts from './pages/Contacts';
 import Login from './pages/Login';
 import Setup from './pages/Setup';
 
@@ -144,9 +147,31 @@ export default function App() {
         </p>
 
         <nav aria-label="Application navigation" className="space-y-1">
-          <div className="bg-blue-600 text-white rounded-lg px-4 py-3">
+          <NavLink
+            to="/"
+            end
+            className={({ isActive }) => `block rounded-lg px-4 py-3 ${isActive ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}
+          >
             Dashboard
-          </div>
+          </NavLink>
+          <NavLink
+            to="/customers"
+            className={({ isActive }) => `block rounded-lg px-4 py-3 ${isActive ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}
+          >
+            Customers
+          </NavLink>
+          <NavLink
+            to="/contacts"
+            className={({ isActive }) => `block rounded-lg px-4 py-3 ${isActive ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}
+          >
+            Contacts
+          </NavLink>
+          <NavLink
+            to="/business-profile"
+            className={({ isActive }) => `block rounded-lg px-4 py-3 ${isActive ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}
+          >
+            Business Profile
+          </NavLink>
 
           <div className="grid grid-cols-2 md:grid-cols-1 gap-1">
             {modules.map(module => (
@@ -194,6 +219,9 @@ export default function App() {
 
           <Routes>
             <Route path="/" element={<Dashboard />} />
+            <Route path="/business-profile" element={<BusinessProfile user={user} />} />
+            <Route path="/customers" element={<Customers user={user} />} />
+            <Route path="/contacts" element={<Contacts user={user} />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </section>
