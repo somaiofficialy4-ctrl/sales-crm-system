@@ -4,7 +4,12 @@
   "description": "Sales and CRM Business Management Platform",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "dev": "concurrently \"vite\" \"tsx src/server/index.ts\"",
+    "build": "tsc --noEmit && vite build",
+    "test": "vitest run",
+    "test:e2e": "node tests/e2e/browser-smoke.mjs"
   },
   "keywords": [],
   "type": "module",
