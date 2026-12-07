@@ -48,12 +48,72 @@ describe('SQLite database', () => {
     db.close();
   }
 
-  it('applies migrations through version two', () => {
+
+  function createVersionTwoDatabase(path: string) {
+    createVersionOneDatabase(path);
+    const db = new DatabaseSync(path);
+    try {
+      db.exec('PRAGMA foreign_keys = ON');
+      db.exec(`
+CREATE TABLE businesses (
+              id TEXT PRIMARY KEY,
+              name TEXT NOT NULL,
+              email TEXT,
+              phone TEXT,
+              address TEXT,
+              currency TEXT,
+              created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE settings (
+              business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+              key TEXT NOT NULL,
+              value TEXT NOT NULL,
+              PRIMARY KEY (business_id, key)
+            );
+
+            CREATE TABLE customers (
+              id TEXT PRIMARY KEY,
+              business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+              type TEXT NOT NULL CHECK (type IN ('individual','company')),
+              name TEXT NOT NULL,
+              email TEXT,
+              phone TEXT,
+              address TEXT,
+              archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
+              created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX customers_business_idx ON customers(business_id);
+            CREATE INDEX customers_archived_idx ON customers(archived);
+
+            CREATE TABLE contacts (
+              id TEXT PRIMARY KEY,
+              customer_id TEXT NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+              name TEXT NOT NULL,
+              email TEXT,
+              phone TEXT,
+              position TEXT,
+              archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
+              created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX contacts_customer_idx ON contacts(customer_id);
+            CREATE INDEX contacts_archived_idx ON contacts(archived);
+
+            PRAGMA user_version = 2;
+      `);
+    } finally {
+      db.close();
+    }
+  }
+
+  it('applies migrations through version three', () => {
     withTemporaryDatabase(path => {
       const db = openDatabase(path);
       try {
         const version = db.prepare('PRAGMA user_version').get();
-        expect(version?.user_version).toBe(2);
+        expect(version?.user_version).toBe(3);
         expect(db.prepare('PRAGMA journal_mode').get()?.journal_mode).toBe('wal');
 
         const tables = db.prepare(
@@ -67,7 +127,10 @@ describe('SQLite database', () => {
           'businesses',
           'settings',
           'customers',
-          'contacts'
+          'contacts',
+          'leads',
+          'deals',
+          'activities'
         ]));
       } finally {
         db.close();
@@ -92,7 +155,7 @@ describe('SQLite database', () => {
       legacy.close();
       const db = openDatabase(path);
       try {
-        expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(2);
+        expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(3);
         expect(db.prepare('SELECT id, email FROM users').get()).toMatchObject({ id: 'synthetic-user', email: 'migration@example.test' });
         expect(db.prepare('SELECT token_hash, user_id FROM sessions').get()).toMatchObject({ token_hash: 'synthetic-session-hash', user_id: 'synthetic-user' });
         expect(db.prepare('SELECT event FROM audit_logs').get()?.event).toBe('synthetic_event');
@@ -155,6 +218,183 @@ describe('SQLite database', () => {
     }
   });
 
+  it('migrates version 2 while preserving existing business records', () => {
+    withTemporaryDatabase(path => {
+      createVersionTwoDatabase(path);
+      const db = new DatabaseSync(path);
+      expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(2);
+      expect(db.prepare("SELECT name FROM sqlite_master WHERE name = 'leads'").get()).toBeUndefined();
+      db.prepare('INSERT INTO businesses (id, name, created_at) VALUES (?, ?, ?)')
+        .run('legacy-business', 'Synthetic Legacy', '2026-01-01T00:00:00.000Z');
+      db.prepare(`INSERT INTO customers (id, business_id, type, name, created_at)
+        VALUES (?, ?, ?, ?, ?)`)
+        .run('legacy-customer', 'legacy-business', 'individual', 'Legacy Customer', '2026-01-01T00:00:00.000Z');
+      db.close();
+      const migrated = openDatabase(path);
+      try {
+        expect(migrated.prepare('PRAGMA user_version').get()?.user_version).toBe(3);
+        expect(migrated.prepare('SELECT name FROM businesses WHERE id = ?').get('legacy-business')?.name).toBe('Synthetic Legacy');
+        expect(migrated.prepare('SELECT name FROM customers WHERE id = ?').get('legacy-customer')?.name).toBe('Legacy Customer');
+        expect(migrated.prepare('PRAGMA integrity_check').get()?.integrity_check).toBe('ok');
+      } finally { migrated.close(); }
+    });
+  });
+
+  it('enforces CRM statuses, money, archive protection and business relationships', () => {
+    const db = openDatabase(':memory:');
+    try {
+      for (const id of ['biz-a', 'biz-b']) {
+        db.prepare('INSERT INTO businesses (id, name, created_at) VALUES (?, ?, ?)')
+          .run(id, 'Synthetic ' + id, '2026-01-01T00:00:00.000Z');
+      }
+      db.prepare(`INSERT INTO customers (id, business_id, type, name, created_at)
+        VALUES ('cust-a', 'biz-a', 'individual', 'Customer A', '2026-01-01T00:00:00.000Z')`).run();
+      db.prepare(`INSERT INTO customers (id, business_id, type, name, created_at)
+        VALUES ('cust-b', 'biz-b', 'individual', 'Customer B', '2026-01-01T00:00:00.000Z')`).run();
+      const lead = db.prepare(`INSERT INTO leads
+        (id, business_id, customer_id, title, created_at, updated_at)
+        VALUES ('lead-a', 'biz-a', 'cust-a', 'Lead A', '2026-01-01', '2026-01-01')`);
+      lead.run();
+      expect(() => db.prepare(`INSERT INTO leads
+        (id, business_id, customer_id, title, created_at, updated_at)
+        VALUES ('bad-lead', 'biz-a', 'cust-b', 'Bad', '2026-01-01', '2026-01-01')`).run()).toThrow();
+      const deal = (id: string, amount: number, currency: string, status = 'open') => db.prepare(`INSERT INTO deals
+        (id, business_id, lead_id, title, amount_minor, currency, status, created_at, updated_at)
+        VALUES (?, 'biz-a', 'lead-a', 'Deal', ?, ?, ?, '2026-01-01', '2026-01-01')`).run(id, amount, currency, status);
+      deal('deal-a', 1500, 'USD');
+      expect(() => deal('negative', -1, 'USD')).toThrow();
+      expect(() => deal('fractional', 1.5, 'USD')).toThrow();
+      expect(() => deal('bad-currency', 100, 'usd')).toThrow();
+      expect(() => deal('bad-status', 100, 'USD', 'pending')).toThrow();
+      expect(() => db.prepare(`INSERT INTO deals
+        (id, business_id, lead_id, title, amount_minor, currency, created_at, updated_at)
+        VALUES ('cross-deal', 'biz-b', 'lead-a', 'Bad', 1, 'USD', '2026-01-01', '2026-01-01')`).run()).toThrow();
+      db.prepare(`INSERT INTO activities
+        (id, business_id, lead_id, deal_id, type, title, created_at, updated_at)
+        VALUES ('activity-a', 'biz-a', 'lead-a', 'deal-a',
+        'call', 'Synthetic Call', '2026-01-01', '2026-01-01')`).run();
+
+      for (const [table, id] of [
+        ['leads', 'lead-a'],
+        ['deals', 'deal-a'],
+        ['activities', 'activity-a']
+      ]) {
+        expect(() => db.prepare(
+          `DELETE FROM ${table} WHERE id = ?`
+        ).run(id)).toThrow('Permanent deletion');
+      }
+
+      db.prepare("UPDATE activities SET archived = 1 WHERE id = 'activity-a'").run();
+      expect(() => db.prepare(
+        "UPDATE activities SET status = 'completed' WHERE id = 'activity-a'"
+      ).run()).toThrow();
+
+      db.prepare("UPDATE deals SET archived = 1 WHERE id = 'deal-a'").run();
+      expect(() => db.prepare("UPDATE deals SET status = 'won' WHERE id = 'deal-a'").run()).toThrow();
+      expect(() => db.prepare("DELETE FROM deals WHERE id = 'deal-a'").run()).toThrow();
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    } finally { db.close(); }
+  });
+
+
+  it('rejects new relationships to archived CRM records', () => {
+    const db = openDatabase(':memory:');
+    try {
+      const now = '2026-01-01T00:00:00.000Z';
+
+      db.prepare(`INSERT INTO businesses
+        (id, name, created_at) VALUES (?, ?, ?)
+      `).run('biz', 'Synthetic Business', now);
+
+      for (const id of ['active', 'archived']) {
+        db.prepare(`INSERT INTO customers
+          (id, business_id, type, name, created_at)
+          VALUES (?, 'biz', 'individual', ?, ?)
+        `).run('customer-' + id, id, now);
+
+        db.prepare(`INSERT INTO leads
+          (id, business_id, customer_id, title, created_at, updated_at)
+          VALUES (?, 'biz', ?, ?, ?, ?)
+        `).run('lead-' + id, 'customer-' + id, id, now, now);
+
+        db.prepare(`INSERT INTO deals
+          (id, business_id, lead_id, title, amount_minor,
+           currency, created_at, updated_at)
+          VALUES (?, 'biz', ?, ?, 100, 'USD', ?, ?)
+        `).run('deal-' + id, 'lead-' + id, id, now, now);
+      }
+
+      db.exec(`
+        UPDATE customers SET archived = 1
+          WHERE id = 'customer-archived';
+        UPDATE leads SET archived = 1
+          WHERE id = 'lead-archived';
+        UPDATE deals SET archived = 1
+          WHERE id = 'deal-archived';
+      `);
+
+      const relationships = [
+        ['leads', 'customer'],
+        ['deals', 'customer'],
+        ['deals', 'lead'],
+        ['activities', 'customer'],
+        ['activities', 'lead'],
+        ['activities', 'deal']
+      ];
+
+      for (const [table, parent] of relationships) {
+        const id = 'test-' + table + '-' + parent;
+        const column = parent + '_id';
+
+        const extraColumns = table === 'deals'
+          ? ", amount_minor, currency"
+          : table === 'activities' ? ", type" : "";
+
+        const extraValues = table === 'deals'
+          ? ", 100, 'USD'"
+          : table === 'activities' ? ", 'call'" : "";
+
+        const insert = db.prepare(`
+          INSERT INTO ${table}
+          (id, business_id, ${column}, title,
+           created_at, updated_at ${extraColumns})
+          VALUES (?, 'biz', ?, 'Synthetic', ?, ? ${extraValues})
+        `);
+
+        expect(() => insert.run(
+          id, parent + '-archived', now, now
+        )).toThrow('Cannot link archived ' + parent);
+
+        insert.run(id, parent + '-active', now, now);
+
+        expect(() => db.prepare(`
+          UPDATE ${table} SET ${column} = ? WHERE id = ?
+        `).run(parent + '-archived', id))
+          .toThrow('Cannot link archived ' + parent);
+
+        expect(db.prepare(`
+          SELECT ${column} AS parent_id
+          FROM ${table} WHERE id = ?
+        `).get(id)?.parent_id).toBe(parent + '-active');
+      }
+
+      expect(db.prepare(`
+        SELECT customer_id FROM leads
+        WHERE id = 'lead-archived'
+      `).get()?.customer_id).toBe('customer-archived');
+
+      expect(db.prepare(
+        'PRAGMA foreign_key_check'
+      ).all()).toEqual([]);
+
+      expect(db.prepare(
+        'PRAGMA integrity_check'
+      ).get()?.integrity_check).toBe('ok');
+    } finally {
+      db.close();
+    }
+  });
+
   it('serializes concurrent migrations of a fresh database', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'sales-crm-concurrent-'));
     try {
@@ -173,7 +413,7 @@ describe('SQLite database', () => {
             child.stderr.on('data', chunk => { errorOutput += chunk.toString(); });
             child.once('error', reject);
             child.once('close', code => {
-              if (code !== 0 || output.trim() !== '2') {
+              if (code !== 0 || output.trim() !== '3') {
                 reject(new Error(`Concurrent migration failed: code=${code}, output=${output}, stderr=${errorOutput}`));
                 return;
               }
@@ -210,7 +450,7 @@ describe('SQLite database', () => {
       }
     });
 
-    for (const version of [-1, 3]) {
+    for (const version of [-1, 4]) {
       withTemporaryDatabase(path => {
         const db = new DatabaseSync(path);
         db.exec(`PRAGMA user_version = ${version}`);
@@ -218,6 +458,22 @@ describe('SQLite database', () => {
         expect(() => openDatabase(path)).toThrow('Unsupported database version');
       });
     }
+  });
+
+  it('rolls back a failed version 2 to 3 migration atomically', () => {
+    withTemporaryDatabase(path => {
+      createVersionTwoDatabase(path);
+      const db = new DatabaseSync(path);
+      db.exec('CREATE TABLE deals (id TEXT PRIMARY KEY);');
+      db.close();
+      expect(() => openDatabase(path)).toThrow();
+      const check = new DatabaseSync(path);
+      try {
+        expect(check.prepare('PRAGMA user_version').get()?.user_version).toBe(2);
+        expect(check.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'leads'").get()).toBeUndefined();
+        expect(check.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'deals'").get()).toBeDefined();
+      } finally { check.close(); }
+    });
   });
 
   it('enables foreign key enforcement', () => {

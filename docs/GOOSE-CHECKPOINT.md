@@ -1,33 +1,49 @@
 # Goose Implementation Checkpoint
 
-## Status
-Batch 02 implementation validated.
-Git commit pending explicit approval.
+## Current status
 
-## Latest results
+Batch 03A implementation complete.
+Final regression validation: 99/99 PASS.
+Git commit approved by user.
+Batch 03B not started.
+
+## Completed work
+
+- SQLite schema version 3.
+- Leads, deals and activities.
+- Transactional and concurrent migration protection.
+- Genuine legacy migration and rollback tests.
+- Business relationship constraints.
+- Permanent deletion protection.
+- Archived relationship protection.
+- Manual code audit and six targeted fixes.
+
+## Modified files
+
+- src/server/database/index.ts
+- tests/integration/database.test.ts
+- docs/BATCH-02-RESULT.md
+- docs/BATCH-03.md
+- docs/BATCH-03A-RESULT.md
+- docs/GOOSE-CHECKPOINT.md
+
+## Validation
+
 - Typecheck: PASS
 - Lint: PASS
-- Automated tests: 67/67
+- Automated tests: 71/71
+- Database tests: 12/12
 - Browser E2E: 28/28
+- Total: 99/99
 - Build: PASS
+- Startup: 1139ms
 - Git diff check: PASS
-- Startup: 921 ms
 
-## Documentation
-Read docs/BATCH-02-RESULT.md for completed work,
-validation results and known limitations.
+## Known limitations
 
-Read docs/ARCHITECTURE.md for the implemented
-role permission matrix.
+See docs/BATCH-03A-RESULT.md.
 
-## Next action
-Review Git status and obtain commit approval.
-After committing Batch 02, prepare Batch 03.
+## Exact next action
 
-## Rules
-- Strict Free Mode.
-- Read AGENTS.md and docs/GOOSE-WORKFLOW.md.
-- No paid APIs or unapproved dependencies.
-- No real customer data sent to external AI.
-- No deployment or commit without approval.
-- Stop after two unsuccessful attempts.
+Complete Batch 03A commit.
+Next implementation: Batch 03B — Leads Management.
