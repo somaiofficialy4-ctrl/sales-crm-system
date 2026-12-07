@@ -712,6 +712,166 @@ export function createApp(db: DatabaseSync) {
     res.json({ message: 'Contact archived' });
   });
 
+  // Leads Management Endpoints (schema v3)
+  const leadIdSchema = z.string().uuid();
+  const leadStatuses = ['new', 'contacted', 'qualified', 'converted', 'lost'] as const;
+  const leadCreateSchema = z.object({
+    title: z.string().trim().min(1).max(255),
+    customer_id: z.string().uuid().nullable().optional(),
+    assigned_user_id: z.string().uuid().nullable().optional(),
+    status: z.enum(leadStatuses).optional()
+  }).strict();
+  const leadUpdateSchema = z.object({
+    title: z.string().trim().min(1).max(255).optional(),
+    customer_id: z.string().uuid().nullable().optional(),
+    assigned_user_id: z.string().uuid().nullable().optional(),
+    status: z.enum(leadStatuses).optional()
+  }).strict().refine(value => Object.keys(value).length > 0);
+  const leadListQuerySchema = z.object({
+    search: z.string().max(255).default(''),
+    status: z.enum(leadStatuses).optional(),
+    customerId: z.string().uuid().optional(),
+    assignedUserId: z.string().uuid().optional(),
+    archived: z.enum(['0', '1']).default('0'),
+    page: z.coerce.number().int().min(1).max(1000000).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(20)
+  }).strict();
+
+  app.get('/api/users/assignable', (req, res) => {
+    if (!getSession(req)) { res.status(401).json({ error: 'Not authenticated' }); return; }
+    const users = db.prepare(`
+      SELECT id, email, role FROM users ORDER BY email COLLATE NOCASE ASC, id ASC
+    `).all();
+    res.json({ users });
+  });
+
+  app.post('/api/leads', (req, res) => {
+    const session = getSession(req);
+    if (!session) { res.status(401).json({ error: 'Not authenticated' }); return; }
+    if (req.get('x-csrf-token') !== session.csrf_token) { res.status(403).json({ error: 'Invalid CSRF token' }); return; }
+    const parsed = leadCreateSchema.safeParse(req.body);
+    if (!parsed.success) { res.status(400).json({ error: 'Invalid lead data' }); return; }
+    const business = db.prepare('SELECT id FROM businesses LIMIT 1').get();
+    if (!business) { res.status(400).json({ error: 'Business not configured' }); return; }
+    const { title, customer_id, assigned_user_id, status } = parsed.data;
+    const id = randomUUID();
+    const now = new Date().toISOString();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if (customer_id) {
+        const customer = db.prepare(`SELECT archived FROM customers WHERE id = ? AND business_id = ?`).get(customer_id, business.id);
+        if (!customer || customer.archived) {
+          db.exec('ROLLBACK'); res.status(400).json({ error: 'Customer is unavailable' }); return;
+        }
+      }
+      if (assigned_user_id && !db.prepare('SELECT 1 FROM users WHERE id = ?').get(assigned_user_id)) {
+        db.exec('ROLLBACK'); res.status(400).json({ error: 'Assigned user not found' }); return;
+      }
+      db.prepare(`INSERT INTO leads
+        (id, business_id, customer_id, assigned_user_id, title, status, archived, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`)
+        .run(id, business.id, customer_id ?? null, assigned_user_id ?? null, title, status ?? 'new', now, now);
+      audit(session.id, 'lead_created');
+      db.exec('COMMIT');
+    } catch (e) { db.exec('ROLLBACK'); throw e; }
+    res.status(201).json({ id });
+  });
+
+  app.get('/api/leads', (req, res) => {
+    if (!getSession(req)) { res.status(401).json({ error: 'Not authenticated' }); return; }
+    const parsed = leadListQuerySchema.safeParse(req.query);
+    if (!parsed.success) { res.status(400).json({ error: 'Invalid lead query' }); return; }
+    const business = db.prepare('SELECT id FROM businesses LIMIT 1').get();
+    if (!business) { res.status(400).json({ error: 'Business not configured' }); return; }
+    const { search, status, customerId, assignedUserId, archived, page, limit } = parsed.data;
+    const conditions = ['business_id = ?', 'archived = ?'];
+    const values: (string | number)[] = [business.id as string, Number(archived)];
+    if (search) {
+      conditions.push("title LIKE ? ESCAPE '\\'");
+      values.push(`%${search.replace(/[\\%_]/g, '\\$&')}%`);
+    }
+    if (status) { conditions.push('status = ?'); values.push(status); }
+    if (customerId) { conditions.push('customer_id = ?'); values.push(customerId); }
+    if (assignedUserId) { conditions.push('assigned_user_id = ?'); values.push(assignedUserId); }
+    const where = conditions.join(' AND ');
+    const total = Number(db.prepare(`SELECT COUNT(*) AS total FROM leads WHERE ${where}`).get(...values)?.total ?? 0);
+    const pageCount = Math.max(1, Math.ceil(total / limit));
+    const currentPage = Math.min(page, pageCount);
+    const rows = db.prepare(`SELECT * FROM leads WHERE ${where}
+      ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`)
+      .all(...values, limit, (currentPage - 1) * limit);
+    res.json({ leads: rows, page: currentPage, limit, total, pageCount });
+  });
+
+  app.get('/api/leads/:id', (req, res) => {
+    if (!getSession(req)) { res.status(401).json({ error: 'Not authenticated' }); return; }
+    if (!leadIdSchema.safeParse(req.params.id).success) { res.status(400).json({ error: 'Invalid lead ID' }); return; }
+    const row = db.prepare(`SELECT * FROM leads WHERE id = ? AND business_id = (SELECT id FROM businesses LIMIT 1)`)
+      .get(req.params.id);
+    if (!row) { res.status(404).json({ error: 'Lead not found' }); return; }
+    res.json(row);
+  });
+
+  app.put('/api/leads/:id', (req, res) => {
+    const session = getSession(req);
+    if (!session) { res.status(401).json({ error: 'Not authenticated' }); return; }
+    if (req.get('x-csrf-token') !== session.csrf_token) { res.status(403).json({ error: 'Invalid CSRF token' }); return; }
+    if (!leadIdSchema.safeParse(req.params.id).success) { res.status(400).json({ error: 'Invalid lead ID' }); return; }
+    const parsed = leadUpdateSchema.safeParse(req.body);
+    if (!parsed.success) { res.status(400).json({ error: 'Invalid lead data' }); return; }
+    const changes = parsed.data;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const current = db.prepare(`SELECT * FROM leads WHERE id = ? AND business_id = (SELECT id FROM businesses LIMIT 1)`)
+        .get(req.params.id) as { archived: number; customer_id: string | null } | undefined;
+      if (!current) { db.exec('ROLLBACK'); res.status(404).json({ error: 'Lead not found' }); return; }
+      if (current.archived) { db.exec('ROLLBACK'); res.status(409).json({ error: 'Archived leads are read-only' }); return; }
+      const nextCustomer = changes.customer_id === undefined ? current.customer_id : changes.customer_id;
+      if (nextCustomer !== null && nextCustomer !== current.customer_id) {
+        const customer = db.prepare(`SELECT archived FROM customers WHERE id = ? AND business_id = (SELECT id FROM businesses LIMIT 1)`).get(nextCustomer);
+        if (!customer || customer.archived) {
+          db.exec('ROLLBACK'); res.status(400).json({ error: 'Customer is unavailable' }); return;
+        }
+      }
+      if (changes.assigned_user_id && !db.prepare('SELECT 1 FROM users WHERE id = ?').get(changes.assigned_user_id)) {
+        db.exec('ROLLBACK'); res.status(400).json({ error: 'Assigned user not found' }); return;
+      }
+      // Partial updates preserve omitted keys; null explicitly clears optional relationships.
+      const fields: string[] = [];
+      const args: (string | null)[] = [];
+      if (changes.title !== undefined) { fields.push('title = ?'); args.push(changes.title); }
+      if (changes.status !== undefined) { fields.push('status = ?'); args.push(changes.status); }
+      if (changes.customer_id !== undefined) { fields.push('customer_id = ?'); args.push(changes.customer_id); }
+      if (changes.assigned_user_id !== undefined) { fields.push('assigned_user_id = ?'); args.push(changes.assigned_user_id); }
+      fields.push('updated_at = ?'); args.push(new Date().toISOString());
+      db.prepare(`UPDATE leads SET ${fields.join(', ')} WHERE id = ? AND business_id = (SELECT id FROM businesses LIMIT 1) AND archived = 0`)
+        .run(...args, req.params.id);
+      audit(session.id, 'lead_updated');
+      db.exec('COMMIT');
+    } catch (e) { db.exec('ROLLBACK'); throw e; }
+    res.json({ message: 'Lead updated' });
+  });
+
+  app.post('/api/leads/:id/archive', (req, res) => {
+    const session = getSession(req);
+    if (!session) { res.status(401).json({ error: 'Not authenticated' }); return; }
+    if (session.role !== 'admin' && session.role !== 'manager') { res.status(403).json({ error: 'Forbidden' }); return; }
+    if (req.get('x-csrf-token') !== session.csrf_token) { res.status(403).json({ error: 'Invalid CSRF token' }); return; }
+    if (!leadIdSchema.safeParse(req.params.id).success) { res.status(400).json({ error: 'Invalid lead ID' }); return; }
+    if (!z.object({}).strict().safeParse(req.body).success) { res.status(400).json({ error: 'Invalid archive request' }); return; }
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = db.prepare(`SELECT archived FROM leads WHERE id = ? AND business_id = (SELECT id FROM businesses LIMIT 1)`).get(req.params.id) as { archived: number } | undefined;
+      if (!row) { db.exec('ROLLBACK'); res.status(404).json({ error: 'Lead not found' }); return; }
+      if (row.archived) { db.exec('ROLLBACK'); res.status(409).json({ error: 'Lead already archived' }); return; }
+      db.prepare(`UPDATE leads SET archived = 1, updated_at = ? WHERE id = ? AND business_id = (SELECT id FROM businesses LIMIT 1) AND archived = 0`)
+        .run(new Date().toISOString(), req.params.id);
+      audit(session.id, 'lead_archived');
+      db.exec('COMMIT');
+    } catch (e) { db.exec('ROLLBACK'); throw e; }
+    res.json({ message: 'Lead archived' });
+  });
+
   // Fallback for unknown API routes
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'Endpoint not found' });

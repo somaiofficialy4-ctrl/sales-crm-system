@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { randomUUID } from 'node:crypto';
 
 const directory = mkdtempSync(
   join(tmpdir(), 'sales-crm-smoke-')
@@ -367,6 +369,563 @@ try {
   assert.equal(customerOptions.some(option => option.includes('Another Synthetic Person')), false);
   pass('Archived parent customer protects associated contacts and blocks new association');
 
+
+  // Batch 03B: Leads browser regression.
+
+  await page.getByRole('link', {
+    name: 'Leads', exact: true
+  }).click();
+
+  await page.getByRole('heading', {
+    name: 'Leads', exact: true
+  }).waitFor();
+
+  await page.getByText('No leads yet', {
+    exact: true
+  }).waitFor();
+
+  pass('Leads navigation and empty state');
+
+  await page.getByRole('button', {
+    name: 'Add lead', exact: true
+  }).click();
+
+  await page.getByRole('button', {
+    name: 'Create lead', exact: true
+  }).click();
+
+  await page.getByRole('alert').filter({
+    hasText: 'Enter a lead title'
+  }).waitFor();
+
+  pass('Lead required-title validation');
+
+  await page.locator('#lead-title').fill('Synthetic Browser Lead');
+
+  await page.locator('#lead-assignee').selectOption({
+    label: email + ' (admin)'
+  });
+
+  await page.getByRole('button', {
+    name: 'Create lead', exact: true
+  }).click();
+
+  await page.getByRole('status').filter({
+    hasText: 'Lead created successfully.'
+  }).waitFor();
+
+  const leadRow = page.getByRole('row').filter({
+    hasText: 'Synthetic Browser Lead'
+  });
+
+  await leadRow.waitFor();
+  await leadRow.getByRole('cell', {
+    name: email, exact: true
+  }).waitFor();
+
+  pass('Create lead with assigned user');
+
+  await leadRow.getByRole('button', {
+    name: 'Edit', exact: true
+  }).click();
+
+  await page.locator('#lead-title').fill('Synthetic Updated Lead');
+  await page.locator('#lead-form-status').selectOption('qualified');
+
+  await page.getByRole('button', {
+    name: 'Save changes', exact: true
+  }).click();
+
+  await page.getByRole('status').filter({
+    hasText: 'Lead updated successfully.'
+  }).waitFor();
+
+  const updatedLeadRow = page.getByRole('row').filter({
+    hasText: 'Synthetic Updated Lead'
+  });
+
+  await updatedLeadRow.waitFor();
+
+  await updatedLeadRow.getByRole('cell', {
+    name: 'qualified', exact: true
+  }).waitFor();
+
+  pass('Edit lead title and status');
+
+  await page.locator('#lead-search').fill('NoMatchingLeadXYZ');
+
+  await page.getByText('No leads match your search', {
+    exact: true
+  }).waitFor();
+
+  await page.locator('#lead-search').fill('Synthetic Updated');
+  await updatedLeadRow.waitFor();
+
+  pass('Lead server-side search');
+
+  await page.locator('#lead-search').fill('');
+  await page.locator('#lead-status').selectOption('lost');
+
+  await page.getByText('No lost leads', {
+    exact: true
+  }).waitFor();
+
+  await page.locator('#lead-status').selectOption('qualified');
+  await updatedLeadRow.waitFor();
+
+  pass('Lead status filter');
+
+  await page.locator('#lead-assignee-filter').selectOption({
+    label: email
+  });
+
+  await updatedLeadRow.waitFor();
+
+  assert.equal(
+    await page.locator('#lead-assignee-filter').inputValue() === 'all',
+    false
+  );
+
+  pass('Lead assigned-user filter selection');
+
+  await page.getByRole('button', {
+    name: 'Clear filters', exact: true
+  }).click();
+
+  await updatedLeadRow.waitFor();
+
+  assert.equal(await page.locator('#lead-search').inputValue(), '');
+  assert.equal(await page.locator('#lead-status').inputValue(), 'all');
+  assert.equal(await page.locator('#lead-customer-filter').inputValue(), 'all');
+  assert.equal(await page.locator('#lead-assignee-filter').inputValue(), 'all');
+
+  pass('Clear lead filters');
+
+  const leadArchiveButton = updatedLeadRow.getByRole('button', {
+    name: 'Archive', exact: true
+  });
+
+  await leadArchiveButton.click();
+
+  const leadDialog = page.getByRole('alertdialog');
+  await leadDialog.waitFor();
+
+  const leadCancel = leadDialog.getByRole('button', {
+    name: 'Cancel', exact: true
+  });
+
+  const leadConfirm = leadDialog.getByRole('button', {
+    name: 'Archive lead', exact: true
+  });
+
+  assert.equal(
+    await leadCancel.evaluate(el => el === document.activeElement),
+    true
+  );
+
+  await page.keyboard.press('Shift+Tab');
+
+  assert.equal(
+    await leadConfirm.evaluate(el => el === document.activeElement),
+    true
+  );
+
+  await page.keyboard.press('Tab');
+
+  assert.equal(
+    await leadCancel.evaluate(el => el === document.activeElement),
+    true
+  );
+
+  await page.keyboard.press('Escape');
+  await leadDialog.waitFor({ state: 'detached' });
+
+  assert.equal(
+    await leadArchiveButton.evaluate(el => el === document.activeElement),
+    true
+  );
+
+  pass('Lead archive dialog keyboard focus and cancellation');
+
+  await leadArchiveButton.click();
+  await leadConfirm.click();
+
+  await page.getByRole('status').filter({
+    hasText: 'was archived.'
+  }).waitFor();
+
+  await page.getByRole('button', {
+    name: 'archived', exact: true
+  }).click();
+
+  await updatedLeadRow.waitFor();
+
+  assert.equal(
+    await updatedLeadRow.getByRole('button', {
+      name: 'Edit', exact: true
+    }).count(), 0
+  );
+
+  assert.equal(
+    await updatedLeadRow.getByRole('button', {
+      name: 'Archive', exact: true
+    }).count(), 0
+  );
+
+  await updatedLeadRow.getByText('Archived · read only').waitFor();
+
+  pass('Lead archive and read-only protection');
+
+
+  // Verify role permissions using only the temporary test database.
+  const roleDb = new DatabaseSync(
+    join(directory, 'data', 'studio.sqlite')
+  );
+
+  try {
+    roleDb.exec('PRAGMA busy_timeout = 5000');
+
+    const admin = roleDb.prepare(
+      'SELECT password_hash, salt FROM users WHERE email = ?'
+    ).get(email);
+
+    assert.ok(admin);
+
+    for (const role of ['sales', 'manager']) {
+      roleDb.prepare(`
+        INSERT INTO users
+          (id, email, password_hash, salt, role, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `).run(
+        randomUUID(),
+        `browser-${role}@example.test`,
+        admin.password_hash,
+        admin.salt,
+        role,
+        new Date().toISOString()
+      );
+    }
+  } finally {
+    roleDb.close();
+  }
+
+  await page.getByRole('button', {
+    name: 'active', exact: true
+  }).click();
+
+  await page.getByRole('button', {
+    name: 'Add lead', exact: true
+  }).click();
+
+  await page.locator('#lead-title').fill('Synthetic Role Test Lead');
+
+  await page.getByRole('button', {
+    name: 'Create lead', exact: true
+  }).click();
+
+  await page.getByRole('status').filter({
+    hasText: 'Lead created successfully.'
+  }).waitFor();
+
+  await page.getByRole('row').filter({
+    hasText: 'Synthetic Role Test Lead'
+  }).waitFor();
+
+  for (const role of ['sales', 'manager']) {
+    const roleContext = await browser.newContext({
+      viewport: { width: 1366, height: 768 }
+    });
+
+    try {
+      const rolePage = await roleContext.newPage();
+      rolePage.setDefaultTimeout(15000);
+
+      rolePage.on('pageerror', error => {
+        pageErrors.push(error.message);
+      });
+
+      await rolePage.goto(base);
+      await rolePage.waitForURL('**/login');
+
+      await rolePage.getByLabel('Email').fill(
+        `browser-${role}@example.test`
+      );
+
+      await rolePage.getByLabel('Password').fill(password);
+
+      await rolePage.getByRole('button', {
+        name: 'Sign In'
+      }).click();
+
+      await rolePage.getByRole('link', {
+        name: 'Leads', exact: true
+      }).click();
+
+      const roleRow = rolePage.getByRole('row').filter({
+        hasText: 'Synthetic Role Test Lead'
+      });
+
+      await roleRow.waitFor();
+
+      assert.equal(
+        await roleRow.getByRole('button', {
+          name: 'Edit', exact: true
+        }).count(), 1
+      );
+
+      const archive = roleRow.getByRole('button', {
+        name: 'Archive', exact: true
+      });
+
+      if (role === 'sales') {
+        assert.equal(await archive.count(), 0);
+
+        await roleRow.getByRole('button', {
+          name: 'Edit', exact: true
+        }).click();
+
+        await rolePage.locator('#lead-form-status')
+          .selectOption('contacted');
+
+        await rolePage.getByRole('button', {
+          name: 'Save changes', exact: true
+        }).click();
+
+        await roleRow.getByRole('cell', {
+          name: 'contacted', exact: true
+        }).waitFor();
+
+        pass('Sales can edit leads but cannot archive');
+      } else {
+        await archive.click();
+
+        await rolePage.getByRole('alertdialog')
+          .getByRole('button', {
+            name: 'Archive lead', exact: true
+          }).click();
+
+        await rolePage.getByRole('status').filter({
+          hasText: 'was archived.'
+        }).waitFor();
+
+        await rolePage.getByRole('button', {
+          name: 'archived', exact: true
+        }).click();
+
+        await roleRow.waitFor();
+
+        assert.equal(
+          await roleRow.getByRole('button', {
+            name: 'Edit', exact: true
+          }).count(), 0
+        );
+
+        pass('Manager can archive leads with read-only protection');
+      }
+    } finally {
+      await roleContext.close();
+    }
+  }
+
+  await page.reload();
+
+  await page.getByRole('heading', {
+    name: 'Leads', exact: true
+  }).waitFor();
+
+
+  // Batch 03B: Customer associations and pagination.
+
+  await page.getByRole('link', {
+    name: 'Customers', exact: true
+  }).click();
+
+  await page.getByRole('button', {
+    name: 'Add customer'
+  }).first().click();
+
+  await page.locator('#customer-name')
+    .fill('Synthetic Lead Customer');
+
+  await page.getByRole('button', {
+    name: 'Create customer', exact: true
+  }).click();
+
+  await page.getByRole('status').filter({
+    hasText: 'Customer created successfully.'
+  }).waitFor();
+
+  await page.getByRole('link', {
+    name: 'Leads', exact: true
+  }).click();
+
+  await page.getByRole('button', {
+    name: 'Add lead', exact: true
+  }).click();
+
+  await page.locator('#lead-title')
+    .fill('Synthetic Associated Lead');
+
+  await page.locator('#lead-customer').selectOption({
+    label: 'Synthetic Lead Customer'
+  });
+
+  const leadCustomerId = await page.locator('#lead-customer')
+    .inputValue();
+
+  assert.ok(leadCustomerId);
+
+  await page.getByRole('button', {
+    name: 'Create lead', exact: true
+  }).click();
+
+  await page.getByRole('status').filter({
+    hasText: 'Lead created successfully.'
+  }).waitFor();
+
+  const associatedLead = page.getByRole('row').filter({
+    hasText: 'Synthetic Associated Lead'
+  });
+
+  await associatedLead.getByRole('cell', {
+    name: 'Synthetic Lead Customer', exact: true
+  }).waitFor();
+
+  pass('Create lead with active customer association');
+
+  await page.getByRole('button', {
+    name: 'Add lead', exact: true
+  }).click();
+
+  await page.locator('#lead-title')
+    .fill('Synthetic Unassociated Lead');
+
+  await page.getByRole('button', {
+    name: 'Create lead', exact: true
+  }).click();
+
+  await page.getByRole('status').filter({
+    hasText: 'Lead created successfully.'
+  }).waitFor();
+
+  const unassociatedLead = page.getByRole('row').filter({
+    hasText: 'Synthetic Unassociated Lead'
+  });
+
+  await unassociatedLead.waitFor();
+
+  await page.locator('#lead-customer-filter')
+    .selectOption(leadCustomerId);
+
+  await associatedLead.waitFor();
+  await unassociatedLead.waitFor({ state: 'detached' });
+
+  await page.getByRole('button', {
+    name: 'Clear filters', exact: true
+  }).click();
+
+  await unassociatedLead.waitFor();
+
+  pass('Customer filter excludes unrelated leads');
+
+  const authResponse = await page.request.get(
+    base + '/api/auth/me'
+  );
+
+  assert.equal(authResponse.status(), 200);
+
+  const { csrfToken } = await authResponse.json();
+
+  for (let i = 1; i <= 21; i++) {
+    const response = await page.request.post(
+      base + '/api/leads',
+      {
+        headers: {
+          Origin: base,
+          'X-CSRF-Token': csrfToken
+        },
+        data: {
+          title: 'Pagination Synthetic Lead ' +
+            String(i).padStart(2, '0')
+        }
+      }
+    );
+
+    assert.equal(response.status(), 201);
+  }
+
+  await page.reload();
+
+  await page.locator('#lead-search')
+    .fill('Pagination Synthetic Lead');
+
+  await page.getByText(
+    'Page 1 of 2 · 21 matching leads',
+    { exact: true }
+  ).waitFor();
+
+  const paginationRows = page.getByRole('row').filter({
+    hasText: 'Pagination Synthetic Lead'
+  });
+
+  assert.equal(await paginationRows.count(), 20);
+
+  const nextLeadPage = page.getByRole('button', {
+    name: 'Next', exact: true
+  });
+
+  const previousLeadPage = page.getByRole('button', {
+    name: 'Previous', exact: true
+  });
+
+  assert.equal(await previousLeadPage.isDisabled(), true);
+
+  await nextLeadPage.click();
+
+  await page.getByText(
+    'Page 2 of 2 · 21 matching leads',
+    { exact: true }
+  ).waitFor();
+
+  assert.equal(await paginationRows.count(), 1);
+  assert.equal(await nextLeadPage.isDisabled(), true);
+
+  await previousLeadPage.click();
+
+  await page.getByText(
+    'Page 1 of 2 · 21 matching leads',
+    { exact: true }
+  ).waitFor();
+
+  assert.equal(await paginationRows.count(), 20);
+
+  pass('Lead pagination and page boundaries');
+
+  await nextLeadPage.click();
+
+  await page.getByText(
+    'Page 2 of 2 · 21 matching leads',
+    { exact: true }
+  ).waitFor();
+
+  await page.locator('#lead-search')
+    .fill('Pagination Synthetic Lead 01');
+
+  await page.getByText(
+    'Page 1 of 1 · 1 matching lead',
+    { exact: true }
+  ).waitFor();
+
+  assert.equal(await paginationRows.count(), 1);
+  assert.equal(await previousLeadPage.isDisabled(), true);
+  assert.equal(await nextLeadPage.isDisabled(), true);
+
+  pass('Lead search resets pagination');
+
+  await page.getByRole('button', {
+    name: 'Clear filters', exact: true
+  }).click();
+
   async function checkLayout(width, height) {
     await page.setViewportSize({ width, height });
 
@@ -469,9 +1028,9 @@ try {
 
   pass('No uncaught browser JavaScript errors');
 
-  assert.equal(passed, 28);
+  assert.equal(passed, 44);
 
-  console.log(`BROWSER E2E: ${passed}/28 PASS`);
+  console.log(`BROWSER E2E: ${passed}/44 PASS`);
 
   await context.close();
 
