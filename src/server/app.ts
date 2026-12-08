@@ -1048,6 +1048,279 @@ export function createApp(db: DatabaseSync) {
     res.json({ message: 'Deal archived' });
   });
 
+
+  // Activities and Follow-ups Endpoints (schema v3)
+  const activityTypes = ['call', 'email', 'meeting', 'task', 'note'] as const;
+  const activityStatuses = ['planned', 'completed', 'cancelled'] as const;
+
+  const activityCreateSchema = z.object({
+    type: z.enum(activityTypes),
+    title: z.string().trim().min(1).max(255),
+    status: z.enum(activityStatuses).optional(),
+    customer_id: z.string().uuid().nullable().optional(),
+    lead_id: z.string().uuid().nullable().optional(),
+    deal_id: z.string().uuid().nullable().optional(),
+    assigned_user_id: z.string().uuid().nullable().optional(),
+    due_at: z.string().datetime().nullable().optional()
+  }).strict().refine(v => v.customer_id || v.lead_id || v.deal_id, {
+    message: 'An activity must link to a customer, lead, or deal'
+  });
+
+  const activityUpdateSchema = z.object({
+    type: z.enum(activityTypes).optional(),
+    title: z.string().trim().min(1).max(255).optional(),
+    status: z.enum(activityStatuses).optional(),
+    customer_id: z.string().uuid().nullable().optional(),
+    lead_id: z.string().uuid().nullable().optional(),
+    deal_id: z.string().uuid().nullable().optional(),
+    assigned_user_id: z.string().uuid().nullable().optional(),
+    due_at: z.string().datetime().nullable().optional()
+  }).strict().refine(v => Object.keys(v).length > 0, {
+    message: 'At least one field is required'
+  });
+
+  const activityListQuerySchema = z.object({
+    search: z.string().max(255).default(''),
+    type: z.enum(activityTypes).optional(),
+    status: z.enum(activityStatuses).optional(),
+    customerId: z.string().uuid().optional(),
+    leadId: z.string().uuid().optional(),
+    dealId: z.string().uuid().optional(),
+    assignedUserId: z.string().uuid().optional(),
+    overdue: z.enum(['0', '1']).default('0'),
+    archived: z.enum(['0', '1']).default('0'),
+    page: z.coerce.number().int().min(1).max(1000000).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(20)
+  }).strict();
+
+  const activityIdSchema = z.string().uuid();
+
+  type ActivityRelations = {
+    customer_id?: string | null;
+    lead_id?: string | null;
+    deal_id?: string | null;
+    assigned_user_id?: string | null;
+  };
+
+  function validateActivityRelations(
+    businessId: string,
+    data: ActivityRelations
+  ): { error: string; status: number } | undefined {
+    if (data.customer_id) {
+      const row = db.prepare('SELECT archived FROM customers WHERE id = ? AND business_id = ?')
+        .get(data.customer_id, businessId) as { archived: number } | undefined;
+      if (!row) return { error: 'Customer not found', status: 400 };
+      if (row.archived) return { error: 'Customer is archived', status: 400 };
+    }
+    if (data.lead_id) {
+      const row = db.prepare('SELECT archived FROM leads WHERE id = ? AND business_id = ?')
+        .get(data.lead_id, businessId) as { archived: number } | undefined;
+      if (!row) return { error: 'Lead not found', status: 400 };
+      if (row.archived) return { error: 'Lead is archived', status: 400 };
+    }
+    if (data.deal_id) {
+      const row = db.prepare('SELECT archived FROM deals WHERE id = ? AND business_id = ?')
+        .get(data.deal_id, businessId) as { archived: number } | undefined;
+      if (!row) return { error: 'Deal not found', status: 400 };
+      if (row.archived) return { error: 'Deal is archived', status: 400 };
+    }
+    if (data.assigned_user_id) {
+      const row = db.prepare('SELECT 1 FROM users WHERE id = ?').get(data.assigned_user_id);
+      if (!row) return { error: 'Assigned user not found', status: 400 };
+    }
+    return undefined;
+  }
+
+  function validateActivityConsistency(
+    data: ActivityRelations
+  ): { error: string; status: number } | undefined {
+    const customerId = data.customer_id ?? null;
+    const leadId = data.lead_id ?? null;
+    const dealId = data.deal_id ?? null;
+    if (leadId) {
+      const lead = db.prepare('SELECT customer_id FROM leads WHERE id = ?').get(leadId) as { customer_id: string | null } | undefined;
+      if (lead?.customer_id && customerId && lead.customer_id !== customerId) {
+        return { error: 'Customer does not match the linked lead', status: 400 };
+      }
+    }
+    if (dealId) {
+      const deal = db.prepare('SELECT customer_id, lead_id FROM deals WHERE id = ?').get(dealId) as { customer_id: string | null; lead_id: string | null } | undefined;
+      if (deal?.customer_id && customerId && deal.customer_id !== customerId) {
+        return { error: 'Customer does not match the linked deal', status: 400 };
+      }
+      if (deal?.lead_id && leadId && deal.lead_id !== leadId) {
+        return { error: 'Lead does not match the linked deal', status: 400 };
+      }
+    }
+    return undefined;
+  }
+
+  app.post('/api/activities', (req, res) => {
+    const session = getSession(req);
+    if (!session) { res.status(401).json({ error: 'Not authenticated' }); return; }
+    if (req.get('x-csrf-token') !== session.csrf_token) { res.status(403).json({ error: 'Invalid CSRF token' }); return; }
+    const parsed = activityCreateSchema.safeParse(req.body);
+    if (!parsed.success) { res.status(400).json({ error: 'Invalid activity data' }); return; }
+    const business = db.prepare('SELECT id FROM businesses LIMIT 1').get();
+    if (!business) { res.status(400).json({ error: 'Business not configured' }); return; }
+    const values = parsed.data;
+    const id = randomUUID();
+    const now = new Date().toISOString();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const relErr = validateActivityRelations(business.id as string, values);
+      if (relErr) { db.exec('ROLLBACK'); res.status(relErr.status).json({ error: relErr.error }); return; }
+      const conErr = validateActivityConsistency(values);
+      if (conErr) { db.exec('ROLLBACK'); res.status(conErr.status).json({ error: conErr.error }); return; }
+      const completed_at = values.status === 'completed' ? now : null;
+      db.prepare(`INSERT INTO activities
+        (id, business_id, customer_id, lead_id, deal_id, assigned_user_id, type, status, title, due_at, completed_at, archived, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`)
+        .run(
+          id, business.id,
+          values.customer_id ?? null, values.lead_id ?? null, values.deal_id ?? null,
+          values.assigned_user_id ?? null, values.type, values.status ?? 'planned',
+          values.title, values.due_at ?? null, completed_at, now, now
+        );
+      audit(session.id, 'activity_created');
+      db.exec('COMMIT');
+    } catch (e) { db.exec('ROLLBACK'); throw e; }
+    res.status(201).json({ id });
+  });
+
+  app.get('/api/activities', (req, res) => {
+    if (!getSession(req)) { res.status(401).json({ error: 'Not authenticated' }); return; }
+    const parsed = activityListQuerySchema.safeParse(req.query);
+    if (!parsed.success) { res.status(400).json({ error: 'Invalid activity query' }); return; }
+    const business = db.prepare('SELECT id FROM businesses LIMIT 1').get();
+    if (!business) { res.status(400).json({ error: 'Business not configured' }); return; }
+    const { search, type, status, customerId, leadId, dealId, assignedUserId, overdue, archived, page, limit } = parsed.data;
+    const conditions = ['business_id = ?', 'archived = ?'];
+    const values: (string | number)[] = [business.id as string, Number(archived)];
+    if (search) {
+      conditions.push("title LIKE ? ESCAPE '\\'");
+      values.push(`%${search.replace(/[\\%_]/g, '\\$&')}%`);
+    }
+    if (type) { conditions.push('type = ?'); values.push(type); }
+    if (status) { conditions.push('status = ?'); values.push(status); }
+    if (customerId) { conditions.push('customer_id = ?'); values.push(customerId); }
+    if (leadId) { conditions.push('lead_id = ?'); values.push(leadId); }
+    if (dealId) { conditions.push('deal_id = ?'); values.push(dealId); }
+    if (assignedUserId) { conditions.push('assigned_user_id = ?'); values.push(assignedUserId); }
+    if (overdue === '1') {
+      conditions.push("status = 'planned'");
+      conditions.push('due_at IS NOT NULL');
+      conditions.push('due_at < ?');
+      values.push(new Date().toISOString());
+    }
+    const where = conditions.join(' AND ');
+    const total = Number(db.prepare(`SELECT COUNT(*) AS total FROM activities WHERE ${where}`).get(...values)?.total ?? 0);
+    const pageCount = Math.max(1, Math.ceil(total / limit));
+    const currentPage = Math.min(page, pageCount);
+    const rows = db.prepare(`SELECT * FROM activities WHERE ${where}
+      ORDER BY
+        CASE WHEN status = 'planned' AND due_at IS NOT NULL THEN 0 ELSE 1 END,
+        due_at IS NULL,
+        due_at ASC,
+        created_at DESC, id DESC
+      LIMIT ? OFFSET ?`)
+      .all(...values, limit, (currentPage - 1) * limit);
+    res.json({ activities: rows, page: currentPage, limit, total, pageCount });
+  });
+
+  app.get('/api/activities/:id', (req, res) => {
+    if (!getSession(req)) { res.status(401).json({ error: 'Not authenticated' }); return; }
+    if (!activityIdSchema.safeParse(req.params.id).success) { res.status(400).json({ error: 'Invalid activity ID' }); return; }
+    const row = db.prepare('SELECT * FROM activities WHERE id = ? AND business_id = (SELECT id FROM businesses LIMIT 1)')
+      .get(req.params.id);
+    if (!row) { res.status(404).json({ error: 'Activity not found' }); return; }
+    res.json(row);
+  });
+
+  app.put('/api/activities/:id', (req, res) => {
+    const session = getSession(req);
+    if (!session) { res.status(401).json({ error: 'Not authenticated' }); return; }
+    if (req.get('x-csrf-token') !== session.csrf_token) { res.status(403).json({ error: 'Invalid CSRF token' }); return; }
+    if (!activityIdSchema.safeParse(req.params.id).success) { res.status(400).json({ error: 'Invalid activity ID' }); return; }
+    const parsed = activityUpdateSchema.safeParse(req.body);
+    if (!parsed.success) { res.status(400).json({ error: 'Invalid activity data' }); return; }
+    const changes = parsed.data;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const current = db.prepare('SELECT * FROM activities WHERE id = ? AND business_id = (SELECT id FROM businesses LIMIT 1)')
+        .get(req.params.id) as {
+          archived: number; status: string;
+          customer_id: string | null; lead_id: string | null; deal_id: string | null;
+          completed_at: string | null;
+        } | undefined;
+      if (!current) { db.exec('ROLLBACK'); res.status(404).json({ error: 'Activity not found' }); return; }
+      if (current.archived) { db.exec('ROLLBACK'); res.status(409).json({ error: 'Archived activities are read-only' }); return; }
+
+      const relationPatch: ActivityRelations = {};
+      if (changes.customer_id !== undefined && changes.customer_id !== current.customer_id) relationPatch.customer_id = changes.customer_id;
+      if (changes.lead_id !== undefined && changes.lead_id !== current.lead_id) relationPatch.lead_id = changes.lead_id;
+      if (changes.deal_id !== undefined && changes.deal_id !== current.deal_id) relationPatch.deal_id = changes.deal_id;
+      if (changes.assigned_user_id !== undefined) relationPatch.assigned_user_id = changes.assigned_user_id;
+
+      const businessRow = db.prepare('SELECT id FROM businesses LIMIT 1').get();
+      if (!businessRow) { db.exec('ROLLBACK'); res.status(400).json({ error: 'Business not configured' }); return; }
+
+      const relErr = validateActivityRelations(businessRow.id as string, relationPatch);
+      if (relErr) { db.exec('ROLLBACK'); res.status(relErr.status).json({ error: relErr.error }); return; }
+
+      const nextCustomer = changes.customer_id === undefined ? current.customer_id : changes.customer_id;
+      const nextLead = changes.lead_id === undefined ? current.lead_id : changes.lead_id;
+      const nextDeal = changes.deal_id === undefined ? current.deal_id : changes.deal_id;
+      if (!nextCustomer && !nextLead && !nextDeal) {
+        db.exec('ROLLBACK');
+        res.status(400).json({ error: 'An activity must link to a customer, lead, or deal' });
+        return;
+      }
+
+      const conErr = validateActivityConsistency({ customer_id: nextCustomer, lead_id: nextLead, deal_id: nextDeal });
+      if (conErr) { db.exec('ROLLBACK'); res.status(conErr.status).json({ error: conErr.error }); return; }
+
+      const fields: string[] = [];
+      const args: (string | number | null)[] = [];
+      for (const key of ['type', 'title', 'status', 'customer_id', 'lead_id', 'deal_id', 'assigned_user_id', 'due_at'] as const) {
+        if (changes[key] !== undefined) { fields.push(`${key} = ?`); args.push(changes[key] as string | null); }
+      }
+      if (changes.status !== undefined) {
+        const completedAt = changes.status === 'completed'
+          ? (current.completed_at ?? new Date().toISOString())
+          : null;
+        fields.push('completed_at = ?'); args.push(completedAt);
+      }
+      fields.push('updated_at = ?'); args.push(new Date().toISOString());
+      db.prepare(`UPDATE activities SET ${fields.join(', ')} WHERE id = ? AND business_id = (SELECT id FROM businesses LIMIT 1) AND archived = 0`)
+        .run(...args, req.params.id);
+      audit(session.id, 'activity_updated');
+      db.exec('COMMIT');
+    } catch (e) { db.exec('ROLLBACK'); throw e; }
+    res.json({ message: 'Activity updated' });
+  });
+
+  app.post('/api/activities/:id/archive', (req, res) => {
+    const session = getSession(req);
+    if (!session) { res.status(401).json({ error: 'Not authenticated' }); return; }
+    if (session.role !== 'admin' && session.role !== 'manager') { res.status(403).json({ error: 'Forbidden' }); return; }
+    if (req.get('x-csrf-token') !== session.csrf_token) { res.status(403).json({ error: 'Invalid CSRF token' }); return; }
+    if (!activityIdSchema.safeParse(req.params.id).success) { res.status(400).json({ error: 'Invalid activity ID' }); return; }
+    if (!z.object({}).strict().safeParse(req.body).success) { res.status(400).json({ error: 'Invalid archive request' }); return; }
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = db.prepare('SELECT archived FROM activities WHERE id = ? AND business_id = (SELECT id FROM businesses LIMIT 1)')
+        .get(req.params.id) as { archived: number } | undefined;
+      if (!row) { db.exec('ROLLBACK'); res.status(404).json({ error: 'Activity not found' }); return; }
+      if (row.archived) { db.exec('ROLLBACK'); res.status(409).json({ error: 'Activity already archived' }); return; }
+      db.prepare('UPDATE activities SET archived = 1, updated_at = ? WHERE id = ? AND business_id = (SELECT id FROM businesses LIMIT 1) AND archived = 0')
+        .run(new Date().toISOString(), req.params.id);
+      audit(session.id, 'activity_archived');
+      db.exec('COMMIT');
+    } catch (e) { db.exec('ROLLBACK'); throw e; }
+    res.json({ message: 'Activity archived' });
+  });
+
   // Fallback for unknown API routes
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'Endpoint not found' });

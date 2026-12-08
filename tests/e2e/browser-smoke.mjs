@@ -1094,6 +1094,77 @@ try {
 
   await page.getByRole('button', { name: 'list', exact: true }).click();
 
+  // Batch 03E: activities browser regression.
+  // Create a dedicated synthetic customer for this block so the test does
+  // not depend on any customer created by earlier sections.
+
+  await page.getByRole('link', { name: 'Customers', exact: true }).click();
+  await page.getByRole('heading', { name: 'Customers', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Add customer', exact: true }).click();
+  await page.locator('#customer-type').selectOption('individual');
+  await page.locator('#customer-name').fill('Activities Dedicated Customer');
+  await page.getByRole('button', { name: 'Create customer', exact: true }).click();
+  await page.getByRole('status').filter({ hasText: 'Customer created successfully.' }).waitFor();
+  await page.getByRole('row').filter({ hasText: 'Activities Dedicated Customer' }).waitFor();
+  pass('Activities precondition: dedicated active customer created');
+
+  await page.getByRole('link', { name: 'Activities', exact: true }).click();
+  await page.getByRole('heading', { name: 'Activities', exact: true }).waitFor();
+  pass('Activities route loads');
+
+  await page.locator('#activity-overdue').check();
+  await page.getByText('No activities yet', { exact: true }).waitFor();
+  await page.locator('#activity-overdue').uncheck();
+  pass('Overdue filter initially empty');
+
+  await page.getByRole('button', { name: 'Add activity', exact: true }).click();
+  await page.locator('#activity-title').fill('Synthetic Browser Task');
+  await page.locator('#activity-type').selectOption('task');
+  await page.locator('#activity-customer').selectOption({ label: 'Activities Dedicated Customer' });
+  const pastLocal = new Date(Date.now() - 3600 * 1000);
+  const pad = n => String(n).padStart(2, '0');
+  const pastLocalStr = `${pastLocal.getFullYear()}-${pad(pastLocal.getMonth() + 1)}-${pad(pastLocal.getDate())}T${pad(pastLocal.getHours())}:${pad(pastLocal.getMinutes())}`;
+  await page.locator('#activity-due').fill(pastLocalStr);
+  await page.getByRole('button', { name: 'Create activity', exact: true }).click();
+  await page.getByRole('status').filter({ hasText: 'Activity created successfully.' }).waitFor();
+  pass('Activity created with past due date');
+
+  await page.locator('#activity-overdue').check();
+  await page.getByRole('row').filter({ hasText: 'Synthetic Browser Task' }).waitFor();
+  await page.getByText('Overdue', { exact: true }).first().waitFor();
+  pass('Overdue filter shows the overdue activity');
+
+  await page.reload();
+  await page.getByRole('heading', { name: 'Activities', exact: true }).waitFor();
+  await page.locator('#activity-overdue').check();
+  await page.getByRole('row').filter({ hasText: 'Synthetic Browser Task' }).waitFor();
+  pass('Overdue activity persists after reload');
+  await page.locator('#activity-overdue').uncheck();
+
+  const actRow = page.getByRole('row').filter({ hasText: 'Synthetic Browser Task' });
+  await actRow.getByRole('button', { name: 'Complete', exact: true }).click();
+  await page.getByRole('status').filter({ hasText: 'Activity status updated.' }).waitFor();
+  await actRow.getByText('completed', { exact: true }).waitFor();
+  pass('Activity complete action');
+
+  await actRow.getByRole('button', { name: 'Archive', exact: true }).click();
+  const actDialog = page.getByRole('alertdialog');
+  await actDialog.getByRole('heading', { name: 'Archive activity?', exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  await actDialog.waitFor({ state: 'detached' });
+  pass('Archive dialog closes with Escape');
+
+  await actRow.getByRole('button', { name: 'Archive', exact: true }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Archive activity', exact: true }).click();
+  await page.getByRole('status').filter({ hasText: 'Activity archived.' }).waitFor();
+  await actRow.waitFor({ state: 'detached' });
+  pass('Archive confirmed');
+
+  await page.getByRole('button', { name: 'archived', exact: true }).click();
+  await page.getByRole('row').filter({ hasText: 'Synthetic Browser Task' }).waitFor();
+  await page.getByRole('button', { name: 'active', exact: true }).click();
+  pass('Archived view contains archived activity');
+
   async function checkLayout(width, height) {
     await page.setViewportSize({ width, height });
 
@@ -1196,9 +1267,9 @@ try {
 
   pass('No uncaught browser JavaScript errors');
 
-  assert.equal(passed, 64);
+  assert.equal(passed, 74);
 
-  console.log(`BROWSER E2E: ${passed}/64 PASS`);
+  console.log(`BROWSER E2E: ${passed}/74 PASS`);
 
   await context.close();
 
