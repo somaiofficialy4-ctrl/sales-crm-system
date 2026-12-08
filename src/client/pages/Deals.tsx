@@ -1,3 +1,6 @@
+import { currencyCodes } from '../../shared/currency';
+import { parseAmountMajor, amountMinorToMajorInput, formatAmount } from '../../shared/money';
+export { parseAmountMajor, formatAmount } from '../../shared/money';
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { createLatestRequestGate } from '../lib/latestRequest';
@@ -19,88 +22,9 @@ type DealOptionResponse<T> = { customers?: T[]; leads?: T[]; page?: number; page
 const blankForm: DealForm = { title: '', amount_major: '', currency: 'USD', status: 'open', customer_id: '', lead_id: '', assigned_user_id: '' };
 const dealStatuses: DealStatus[] = ['open', 'won', 'lost'];
 
-// Keep synchronized with the currencyCodes allowlist in src/server/app.ts.
-const currencyCodes = [
-  'AED', 'AFN', 'ALL', 'AMD', 'ANG', 'AOA', 'ARS', 'AUD', 'AWG', 'AZN',
-  'BAM', 'BBD', 'BDT', 'BGN', 'BHD', 'BIF', 'BMD', 'BND', 'BOB', 'BOV',
-  'BRL', 'BSD', 'BTN', 'BWP', 'BYN', 'BZD', 'CAD', 'CDF', 'CHE', 'CHF',
-  'CHW', 'CLF', 'CLP', 'CNY', 'COP', 'COU', 'CRC', 'CUC', 'CUP', 'CVE',
-  'CZK', 'DJF', 'DKK', 'DOP', 'DZD', 'EGP', 'ERN', 'ETB', 'EUR', 'FJD',
-  'FKP', 'GBP', 'GEL', 'GHS', 'GIP', 'GMD', 'GNF', 'GTQ', 'GYD', 'HKD',
-  'HNL', 'HRK', 'HTG', 'HUF', 'IDR', 'ILS', 'INR', 'IQD', 'IRR', 'ISK',
-  'JMD', 'JOD', 'JPY', 'KES', 'KGS', 'KHR', 'KMF', 'KPW', 'KRW', 'KWD',
-  'KYD', 'KZT', 'LAK', 'LBP', 'LKR', 'LRD', 'LSL', 'LYD', 'MAD', 'MDL',
-  'MGA', 'MKD', 'MMK', 'MNT', 'MOP', 'MRU', 'MUR', 'MVR', 'MWK', 'MXN',
-  'MXV', 'MYR', 'MZN', 'NAD', 'NGN', 'NIO', 'NOK', 'NPR', 'NZD', 'OMR',
-  'PAB', 'PEN', 'PGK', 'PHP', 'PKR', 'PLN', 'PYG', 'QAR', 'RON', 'RSD',
-  'RUB', 'RWF', 'SAR', 'SBD', 'SCR', 'SDG', 'SEK', 'SGD', 'SHP', 'SLE',
-  'SLL', 'SOS', 'SRD', 'SSP', 'STN', 'SVC', 'SYP', 'SZL', 'THB', 'TJS',
-  'TMT', 'TND', 'TOP', 'TRY', 'TTD', 'TWD', 'TZS', 'UAH', 'UGX', 'USD',
-  'USN', 'UYI', 'UYU', 'UYW', 'UZS', 'VED', 'VES', 'VND', 'VUV', 'WST',
-  'XAF', 'XAG', 'XAU', 'XBA', 'XBB', 'XBC', 'XBD', 'XCD', 'XDR', 'XOF',
-  'XPD', 'XPF', 'XPT', 'XSU', 'XTS', 'XUA', 'XXX', 'YER', 'ZAR', 'ZMW', 'ZWG'
-] as const;
-
-export function parseAmountMajor(value: string, currency: string): number | null {
-  const trimmed = value.trim();
-  if (!trimmed || !/^[0-9]+(?:\.[0-9]+)?$/.test(trimmed)) return null;
-  const [wholeText, fractionText = ''] = trimmed.split('.');
-  const digits = new Intl.NumberFormat(undefined, { style: 'currency', currency }).resolvedOptions().maximumFractionDigits;
-  if (digits === undefined || fractionText.length > digits) return null;
-  try {
-    const factor = 10n ** BigInt(digits);
-    const whole = BigInt(wholeText);
-    const fraction = BigInt((fractionText + '0'.repeat(digits)).slice(0, digits) || '0');
-    const minor = whole * factor + fraction;
-    if (minor < 0n || minor > BigInt(Number.MAX_SAFE_INTEGER)) return null;
-    return Number(minor);
-  } catch {
-    return null;
-  }
-}
-
 function formatTimestamp(value: string): string {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? '—' : new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(date);
-}
-
-function amountMinorToMajorInput(amountMinor: number, currency: string): string {
-  const digits = new Intl.NumberFormat(undefined, { style: 'currency', currency }).resolvedOptions().maximumFractionDigits;
-  if (digits === undefined) return '';
-  const factor = 10n ** BigInt(digits);
-  const amount = BigInt(amountMinor);
-  const whole = amount / factor;
-  if (digits === 0) return whole.toString();
-  return `${whole}.${(amount % factor).toString().padStart(digits, '0')}`;
-}
-
-export function formatAmount(amountMinor: number, currency: string): string {
-  if (!Number.isSafeInteger(amountMinor) || amountMinor < 0 || !/^[A-Z]{3}$/.test(currency)) return `${String(amountMinor)} ${currency}`;
-  try {
-    const currencyFormat = new Intl.NumberFormat(undefined, { style: 'currency', currency, currencyDisplay: 'symbol' });
-    const digits = currencyFormat.resolvedOptions().maximumFractionDigits;
-    if (digits === undefined) return `${amountMinor} ${currency}`;
-    const divisor = 10n ** BigInt(digits);
-    const amount = BigInt(amountMinor);
-    const whole = amount / divisor;
-    const fractional = amount % divisor;
-    const wholeParts = new Intl.NumberFormat(undefined, {
-      style: 'currency', currency, minimumFractionDigits: 0, maximumFractionDigits: 0
-    }).formatToParts(whole);
-    if (digits === 0) return wholeParts.map(part => part.value).join('').replace(/[\u00a0\u202f]/g, ' ');
-
-    const fractionalParts = new Intl.NumberFormat(undefined, {
-      useGrouping: false, minimumFractionDigits: digits, maximumFractionDigits: digits
-    }).formatToParts(Number(fractional) / Number(divisor));
-    const decimal = fractionalParts.find(part => part.type === 'decimal')?.value;
-    const fraction = fractionalParts.find(part => part.type === 'fraction')?.value;
-    if (decimal === undefined || fraction === undefined) return `${amountMinor} ${currency}`;
-    const lastWholeDigit = wholeParts.reduce((lastIndex, part, index) =>
-      part.type === 'integer' || part.type === 'group' ? index : lastIndex, -1);
-    return wholeParts.map((part, index) => `${part.value}${index === lastWholeDigit ? decimal + fraction : ''}`).join('').replace(/[\u00a0\u202f]/g, ' ');
-  } catch {
-    return `${amountMinor} ${currency}`;
-  }
 }
 
 export default function Deals({ user }: { user: AuthUser }) {

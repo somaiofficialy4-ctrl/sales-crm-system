@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseAmountMajor } from '../../src/client/pages/Deals';
+import { parseAmountMajor } from '../../src/shared/money';
 
 describe('parseAmountMajor', () => {
   it.each([
