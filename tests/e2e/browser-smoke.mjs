@@ -926,6 +926,129 @@ try {
     name: 'Clear filters', exact: true
   }).click();
 
+  // Batch 03C.3E: Deals browser regression.
+
+  await page.getByRole('link', {
+    name: 'Deals', exact: true
+  }).click();
+
+  await page.getByRole('heading', {
+    name: 'Deals', exact: true
+  }).waitFor();
+
+  await page.getByText('No deals yet', { exact: true }).waitFor();
+  pass('Deals route loads');
+  pass('Deals empty state');
+
+  async function createDeal({ title, amount, currency = 'USD', status = 'open', customer, lead, assignedUser } = {}) {
+    await page.getByRole('button', { name: 'Add deal', exact: true }).click();
+    await page.locator('#deal-title').fill(title);
+    await page.locator('#deal-amount').fill(amount);
+    await page.locator('#deal-currency').selectOption(currency);
+    await page.locator('#deal-form-status').selectOption(status);
+    if (customer) await page.locator('#deal-customer').selectOption({ label: customer });
+    if (lead) await page.locator('#deal-lead').selectOption({ label: lead });
+    if (assignedUser) await page.locator('#deal-assignee').selectOption({ label: assignedUser });
+    await page.getByRole('button', { name: 'Create deal', exact: true }).click();
+    await page.getByRole('status').filter({ hasText: 'Deal created successfully.' }).waitFor();
+  }
+
+  await createDeal({ title: 'Synthetic Browser Deal', amount: '125.50' });
+  pass('Deal create form submits');
+
+  const dealRow = page.getByRole('row').filter({ hasText: 'Synthetic Browser Deal' });
+  await dealRow.getByRole('cell', { name: '$125.50', exact: true }).waitFor();
+  pass('Deal amount formatted correctly');
+
+  await dealRow.getByRole('button', { name: 'Edit', exact: true }).click();
+  await page.locator('#deal-title').fill('Synthetic Updated Deal');
+  await page.locator('#deal-amount').fill('200');
+  await page.locator('#deal-form-status').selectOption('won');
+  await page.getByRole('button', { name: 'Save changes', exact: true }).click();
+  await page.getByRole('status').filter({ hasText: 'Deal updated successfully.' }).waitFor();
+  pass('Deal edit form submits');
+
+  const updatedDealRow = page.getByRole('row').filter({ hasText: 'Synthetic Updated Deal' });
+  await updatedDealRow.waitFor();
+  await page.getByText(/200\.00/).waitFor();
+  await updatedDealRow.getByRole('cell', { name: 'won', exact: true }).waitFor();
+  pass('Deal edit reflected in table');
+
+  await updatedDealRow.getByRole('button', { name: 'Archive', exact: true }).click();
+  const dealArchiveDialog = page.getByRole('alertdialog');
+  await dealArchiveDialog.getByRole('heading', { name: 'Archive deal?', exact: true }).waitFor();
+  await dealArchiveDialog.getByRole('button', { name: 'Archive deal', exact: true }).click();
+  await page.getByRole('status').filter({ hasText: 'Deal archived.' }).waitFor();
+  pass('Deal archive action');
+
+  await updatedDealRow.waitFor({ state: 'detached' });
+  await page.getByRole('button', { name: 'archived', exact: true }).click();
+  await updatedDealRow.waitFor();
+  await page.getByRole('button', { name: 'active', exact: true }).click();
+  await updatedDealRow.waitFor({ state: 'detached' });
+  await page.getByText('No deals yet', { exact: true }).waitFor();
+  pass('Deal archive moves to archived view');
+
+  await createDeal({
+    title: 'Synthetic Customer Deal', amount: '75',
+    customer: 'Synthetic Lead Customer',
+    lead: 'Synthetic Associated Lead',
+    assignedUser: email + ' (admin)'
+  });
+  const customerDealRow = page.getByRole('row').filter({ hasText: 'Synthetic Customer Deal' });
+  await customerDealRow.waitFor();
+
+  await createDeal({ title: 'Synthetic Unrelated Deal', amount: '25' });
+  const unrelatedDealRow = page.getByRole('row').filter({ hasText: 'Synthetic Unrelated Deal' });
+  await unrelatedDealRow.waitFor();
+
+  await page.locator('#deal-customer-filter').selectOption({ label: 'Synthetic Lead Customer' });
+  await customerDealRow.waitFor();
+  await unrelatedDealRow.waitFor({ state: 'detached' });
+  pass('Deal customer filter');
+
+  await page.locator('#deal-customer-filter').selectOption({ label: 'All customers' });
+  await page.locator('#deal-lead-filter').selectOption({ label: 'Synthetic Associated Lead' });
+  await customerDealRow.waitFor();
+  await unrelatedDealRow.waitFor({ state: 'detached' });
+  pass('Deal lead filter');
+
+  await page.locator('#deal-lead-filter').selectOption({ label: 'All leads' });
+  await page.locator('#deal-assignee-filter').selectOption({ label: email });
+  await customerDealRow.waitFor();
+  await unrelatedDealRow.waitFor({ state: 'detached' });
+  pass('Deal assigned user filter');
+
+  await page.getByRole('button', { name: 'Clear filters', exact: true }).click();
+  await customerDealRow.waitFor();
+  await unrelatedDealRow.waitFor();
+  assert.equal(await page.locator('#deal-customer-filter').inputValue(), 'all');
+  assert.equal(await page.locator('#deal-lead-filter').inputValue(), 'all');
+  assert.equal(await page.locator('#deal-assignee-filter').inputValue(), 'all');
+  pass('Deal clear filters');
+
+  await createDeal({ title: 'Synthetic UGX Deal', amount: '12550', currency: 'UGX' });
+  const ugxDealRow = page.getByRole('row').filter({ hasText: 'Synthetic UGX Deal' });
+  await ugxDealRow.getByRole('cell', { name: 'UGX 12,550', exact: true }).waitFor();
+  pass('UGX zero-decimal formatting');
+
+  await createDeal({ title: 'Synthetic KWD Deal', amount: '12.550', currency: 'KWD' });
+  const kwdDealRow = page.getByRole('row').filter({ hasText: 'Synthetic KWD Deal' });
+  await kwdDealRow.getByRole('cell', { name: 'KWD 12.550', exact: true }).waitFor();
+  pass('KWD three-decimal formatting');
+
+  // TODO(Module 1): sales role archive gating requires user management API.
+  // Skipped until Batch 04 (user management).
+  console.log('SKIP: Sales cannot archive deals (requires user management API)');
+
+  await customerDealRow.getByRole('button', { name: 'Archive', exact: true }).click();
+  const escapeDialog = page.getByRole('alertdialog');
+  await escapeDialog.waitFor();
+  await page.keyboard.press('Escape');
+  await escapeDialog.waitFor({ state: 'detached' });
+  assert.equal(await customerDealRow.getByRole('button', { name: 'Archive', exact: true }).evaluate(el => el === document.activeElement), true);
+  pass('Archive dialog Escape closes');
+
   async function checkLayout(width, height) {
     await page.setViewportSize({ width, height });
 
@@ -1028,9 +1151,9 @@ try {
 
   pass('No uncaught browser JavaScript errors');
 
-  assert.equal(passed, 44);
+  assert.equal(passed, 59);
 
-  console.log(`BROWSER E2E: ${passed}/44 PASS`);
+  console.log(`BROWSER E2E: ${passed}/59 PASS`);
 
   await context.close();
 
