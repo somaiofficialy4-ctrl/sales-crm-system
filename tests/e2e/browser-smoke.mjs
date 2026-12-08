@@ -1049,6 +1049,51 @@ try {
   assert.equal(await customerDealRow.getByRole('button', { name: 'Archive', exact: true }).evaluate(el => el === document.activeElement), true);
   pass('Archive dialog Escape closes');
 
+  // Batch 03D: interactive Kanban board.
+  await page.getByRole('link', { name: 'Deals', exact: true }).click();
+  await page.getByRole('heading', { name: 'Deals', exact: true }).waitFor();
+
+  // Create a deal to move on the board.
+  await page.getByRole('button', { name: 'Add deal', exact: true }).click();
+  await page.locator('#deal-title').fill('Synthetic Kanban Deal');
+  await page.locator('#deal-amount').fill('42');
+  await page.locator('#deal-currency').selectOption('USD');
+  await page.locator('#deal-form-status').selectOption('open');
+  await page.getByRole('button', { name: 'Create deal', exact: true }).click();
+  await page.getByRole('status').filter({ hasText: 'Deal created successfully.' }).waitFor();
+
+  await page.getByRole('button', { name: 'kanban', exact: true }).click();
+  await page.getByRole('region', { name: 'Kanban board' }).waitFor();
+  pass('Kanban board renders');
+
+  const kanbanCard = page.getByRole('listitem').filter({ hasText: 'Synthetic Kanban Deal' });
+  await kanbanCard.waitFor();
+  await kanbanCard.getByRole('button', { name: 'Move to won', exact: true }).click();
+  await page.getByRole('status').filter({ hasText: 'Deal moved to won.' }).waitFor();
+  pass('Kanban move updates status');
+
+  // Persisted after reload.
+  await page.reload();
+  await page.getByRole('button', { name: 'kanban', exact: true }).click();
+  await page.getByRole('region', { name: 'Kanban board' }).waitFor();
+  const reloadedCard = page.getByRole('listitem').filter({ hasText: 'Synthetic Kanban Deal' });
+  await reloadedCard.waitFor();
+  await reloadedCard.getByRole('button', { name: 'Move to open', exact: true }).waitFor();
+  pass('Kanban status persisted after reload');
+
+  // List view shows the persisted status.
+  await page.getByRole('button', { name: 'list', exact: true }).click();
+  await page.getByRole('row').filter({ hasText: 'Synthetic Kanban Deal' }).getByText('won', { exact: true }).waitFor();
+  pass('Kanban move reflected in list');
+
+  // Kanban keeps pagination controls.
+  await page.getByRole('button', { name: 'kanban', exact: true }).click();
+  await page.getByRole('region', { name: 'Kanban board' }).waitFor();
+  await page.getByText(/Page \d+ of \d+/).first().waitFor();
+  pass('Kanban shows pagination controls');
+
+  await page.getByRole('button', { name: 'list', exact: true }).click();
+
   async function checkLayout(width, height) {
     await page.setViewportSize({ width, height });
 
@@ -1151,9 +1196,9 @@ try {
 
   pass('No uncaught browser JavaScript errors');
 
-  assert.equal(passed, 59);
+  assert.equal(passed, 64);
 
-  console.log(`BROWSER E2E: ${passed}/59 PASS`);
+  console.log(`BROWSER E2E: ${passed}/64 PASS`);
 
   await context.close();
 
