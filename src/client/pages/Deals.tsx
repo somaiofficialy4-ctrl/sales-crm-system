@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { FormEvent } from 'react';
 import { createLatestRequestGate } from '../lib/latestRequest';
 import type { AuthUser } from '../lib/auth';
 
@@ -12,10 +13,65 @@ type Lead = { id: string; title: string; archived: number };
 type AssignableUser = { id: string; email: string; role: string };
 type DealListResponse = { deals: Deal[]; page: number; pageCount: number; total: number };
 type ArchiveView = 'active' | 'archived';
+type DealForm = { title: string; amount_major: string; currency: string; status: DealStatus; customer_id: string; lead_id: string; assigned_user_id: string };
+type DealMutation = { title?: string; amount_minor?: number; currency?: string; status?: DealStatus; customer_id?: string | null; lead_id?: string | null; assigned_user_id?: string | null };
+type DealOptionResponse<T> = { customers?: T[]; leads?: T[]; page?: number; pageCount?: number };
+const blankForm: DealForm = { title: '', amount_major: '', currency: 'USD', status: 'open', customer_id: '', lead_id: '', assigned_user_id: '' };
+const dealStatuses: DealStatus[] = ['open', 'won', 'lost'];
+
+// Keep synchronized with the currencyCodes allowlist in src/server/app.ts.
+const currencyCodes = [
+  'AED', 'AFN', 'ALL', 'AMD', 'ANG', 'AOA', 'ARS', 'AUD', 'AWG', 'AZN',
+  'BAM', 'BBD', 'BDT', 'BGN', 'BHD', 'BIF', 'BMD', 'BND', 'BOB', 'BOV',
+  'BRL', 'BSD', 'BTN', 'BWP', 'BYN', 'BZD', 'CAD', 'CDF', 'CHE', 'CHF',
+  'CHW', 'CLF', 'CLP', 'CNY', 'COP', 'COU', 'CRC', 'CUC', 'CUP', 'CVE',
+  'CZK', 'DJF', 'DKK', 'DOP', 'DZD', 'EGP', 'ERN', 'ETB', 'EUR', 'FJD',
+  'FKP', 'GBP', 'GEL', 'GHS', 'GIP', 'GMD', 'GNF', 'GTQ', 'GYD', 'HKD',
+  'HNL', 'HRK', 'HTG', 'HUF', 'IDR', 'ILS', 'INR', 'IQD', 'IRR', 'ISK',
+  'JMD', 'JOD', 'JPY', 'KES', 'KGS', 'KHR', 'KMF', 'KPW', 'KRW', 'KWD',
+  'KYD', 'KZT', 'LAK', 'LBP', 'LKR', 'LRD', 'LSL', 'LYD', 'MAD', 'MDL',
+  'MGA', 'MKD', 'MMK', 'MNT', 'MOP', 'MRU', 'MUR', 'MVR', 'MWK', 'MXN',
+  'MXV', 'MYR', 'MZN', 'NAD', 'NGN', 'NIO', 'NOK', 'NPR', 'NZD', 'OMR',
+  'PAB', 'PEN', 'PGK', 'PHP', 'PKR', 'PLN', 'PYG', 'QAR', 'RON', 'RSD',
+  'RUB', 'RWF', 'SAR', 'SBD', 'SCR', 'SDG', 'SEK', 'SGD', 'SHP', 'SLE',
+  'SLL', 'SOS', 'SRD', 'SSP', 'STN', 'SVC', 'SYP', 'SZL', 'THB', 'TJS',
+  'TMT', 'TND', 'TOP', 'TRY', 'TTD', 'TWD', 'TZS', 'UAH', 'UGX', 'USD',
+  'USN', 'UYI', 'UYU', 'UYW', 'UZS', 'VED', 'VES', 'VND', 'VUV', 'WST',
+  'XAF', 'XAG', 'XAU', 'XBA', 'XBB', 'XBC', 'XBD', 'XCD', 'XDR', 'XOF',
+  'XPD', 'XPF', 'XPT', 'XSU', 'XTS', 'XUA', 'XXX', 'YER', 'ZAR', 'ZMW', 'ZWG'
+] as const;
+
+export function parseAmountMajor(value: string, currency: string): number | null {
+  const trimmed = value.trim();
+  if (!trimmed || !/^[0-9]+(?:\.[0-9]+)?$/.test(trimmed)) return null;
+  const [wholeText, fractionText = ''] = trimmed.split('.');
+  const digits = new Intl.NumberFormat(undefined, { style: 'currency', currency }).resolvedOptions().maximumFractionDigits;
+  if (digits === undefined || fractionText.length > digits) return null;
+  try {
+    const factor = 10n ** BigInt(digits);
+    const whole = BigInt(wholeText);
+    const fraction = BigInt((fractionText + '0'.repeat(digits)).slice(0, digits) || '0');
+    const minor = whole * factor + fraction;
+    if (minor < 0n || minor > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+    return Number(minor);
+  } catch {
+    return null;
+  }
+}
 
 function formatTimestamp(value: string): string {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? '—' : new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(date);
+}
+
+function amountMinorToMajorInput(amountMinor: number, currency: string): string {
+  const digits = new Intl.NumberFormat(undefined, { style: 'currency', currency }).resolvedOptions().maximumFractionDigits;
+  if (digits === undefined) return '';
+  const factor = 10n ** BigInt(digits);
+  const amount = BigInt(amountMinor);
+  const whole = amount / factor;
+  if (digits === 0) return whole.toString();
+  return `${whole}.${(amount % factor).toString().padStart(digits, '0')}`;
 }
 
 export function formatAmount(amountMinor: number, currency: string): string {
@@ -47,7 +103,6 @@ export function formatAmount(amountMinor: number, currency: string): string {
   }
 }
 
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
 export default function Deals({ user }: { user: AuthUser }) {
   const [deals, setDeals] = useState<Deal[]>([]);
   const [customers, setCustomers] = useState<Map<string, Customer>>(new Map());
@@ -62,8 +117,51 @@ export default function Deals({ user }: { user: AuthUser }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [refreshVersion, setRefreshVersion] = useState(0);
+  const [form, setForm] = useState<DealForm>(blankForm);
+  const [formOpen, setFormOpen] = useState(false);
+  const [editingDeal, setEditingDeal] = useState<Deal | null>(null);
+  const [formError, setFormError] = useState('');
+  const [success, setSuccess] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [optionsLoading, setOptionsLoading] = useState(false);
+  const [optionsError, setOptionsError] = useState('');
+  const [customerOptions, setCustomerOptions] = useState<Customer[]>([]);
+  const [leadOptions, setLeadOptions] = useState<Lead[]>([]);
+  const [assignableUsers, setAssignableUsers] = useState<AssignableUser[]>([]);
+  const savingRef = useRef(false);
   const requestGate = useRef(createLatestRequestGate());
-  // TODO(03C.3B): use user.csrfToken and user.role
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let active = true;
+    setOptionsLoading(true);
+    setOptionsError('');
+    async function loadOptions() {
+      try {
+        const [customerResponse, leadResponse, userResponse] = await Promise.all([
+          fetch('/api/customers?limit=100&archived=0', { credentials: 'same-origin', cache: 'no-store', signal: controller.signal }),
+          fetch('/api/leads?limit=100&archived=0', { credentials: 'same-origin', cache: 'no-store', signal: controller.signal }),
+          fetch('/api/users/assignable', { credentials: 'same-origin', cache: 'no-store', signal: controller.signal })
+        ]);
+        if (!customerResponse.ok || !leadResponse.ok || !userResponse.ok) throw new Error('Unable to load deal associations. Retry before selecting related records.');
+        const [customerData, leadData, userData] = await Promise.all([
+          customerResponse.json() as Promise<DealOptionResponse<Customer> & { customers: Customer[] }>,
+          leadResponse.json() as Promise<DealOptionResponse<Lead> & { leads: Lead[] }>,
+          userResponse.json() as Promise<{ users: AssignableUser[] }>
+        ]);
+        if (!active) return;
+        setCustomerOptions(customerData.customers ?? []);
+        setLeadOptions(leadData.leads ?? []);
+        setAssignableUsers(userData.users);
+      } catch (loadError) {
+        if (active && !(loadError instanceof DOMException && loadError.name === 'AbortError')) setOptionsError(loadError instanceof Error ? loadError.message : 'Unable to load deal associations.');
+      } finally {
+        if (active) setOptionsLoading(false);
+      }
+    }
+    void loadOptions();
+    return () => { active = false; controller.abort(); };
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -132,7 +230,103 @@ export default function Deals({ user }: { user: AuthUser }) {
     return () => { controller.abort(); requestGate.current.invalidate(); };
   }, [page, refreshVersion, search, status, view]);
 
+  function openCreate() {
+    if (savingRef.current) return;
+    setSuccess('');
+    setFormError('');
+    setEditingDeal(null);
+    setForm(blankForm);
+    setFormOpen(true);
+  }
+
+  function openEdit(deal: Deal) {
+    if (savingRef.current || deal.archived) return;
+    setSuccess('');
+    setFormError('');
+    setEditingDeal(deal);
+    setForm({
+      title: deal.title,
+      amount_major: amountMinorToMajorInput(deal.amount_minor, deal.currency),
+      currency: deal.currency,
+      status: deal.status,
+      customer_id: deal.customer_id ?? '',
+      lead_id: deal.lead_id ?? '',
+      assigned_user_id: deal.assigned_user_id ?? ''
+    });
+    setFormOpen(true);
+  }
+
+  function closeForm() {
+    if (savingRef.current) return;
+    setFormOpen(false);
+    setEditingDeal(null);
+    setFormError('');
+  }
+
+  async function submitForm(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (savingRef.current) return;
+    const title = form.title.trim();
+    if (!title || title.length > 255) {
+      setFormError('Enter a deal title between 1 and 255 characters.');
+      document.getElementById('deal-title')?.focus();
+      return;
+    }
+    const amountMinor = parseAmountMajor(form.amount_major, form.currency);
+    if (amountMinor === null) {
+      setFormError('Enter a valid nonnegative amount using the selected currency precision.');
+      document.getElementById('deal-amount')?.focus();
+      return;
+    }
+    savingRef.current = true;
+    setSaving(true);
+    setFormError('');
+    setSuccess('');
+    try {
+      // PUT sends all editable values; omitted historical associations are kept selectable below.
+      const payload: DealMutation = {
+        title, amount_minor: amountMinor, currency: form.currency, status: form.status,
+        customer_id: form.customer_id || null, lead_id: form.lead_id || null,
+        assigned_user_id: form.assigned_user_id || null
+      };
+      const response = await fetch(editingDeal ? `/api/deals/${encodeURIComponent(editingDeal.id)}` : '/api/deals', {
+        method: editingDeal ? 'PUT' : 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': user.csrfToken },
+        body: JSON.stringify(payload)
+      });
+      if (response.status === 400) {
+        const body = await response.json() as { error?: string };
+        if (body.error === 'Business not configured') throw new Error('Set up your business profile before saving deals.');
+        throw new Error('Some deal details are invalid or an associated record is unavailable. Review the form and try again.');
+      }
+      if (response.status === 401) throw new Error('Your session has expired. Sign in again.');
+      if (response.status === 403) throw new Error('Your security token expired or you are not authorized. Refresh and try again.');
+      if (response.status === 404) throw new Error('This deal could not be found. Refresh the list and try again.');
+      if (response.status === 409) throw new Error('This deal is archived and cannot be changed.');
+      if (!response.ok) throw new Error('Unable to save this deal. Please try again.');
+      setFormOpen(false);
+      setEditingDeal(null);
+      setForm(blankForm);
+      setPage(1);
+      setSuccess(editingDeal ? 'Deal updated successfully.' : 'Deal created successfully.');
+      setRefreshVersion(version => version + 1);
+    } catch (saveError) {
+      setFormError(saveError instanceof Error ? saveError.message : 'Unable to save this deal.');
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  }
+
+  function updateForm(update: (current: DealForm) => DealForm) {
+    setSuccess('');
+    setFormError('');
+    setForm(update);
+  }
+
   function changeFilter(update: () => void) {
+    setSuccess('');
     update();
     setPage(1);
   }
@@ -143,7 +337,26 @@ export default function Deals({ user }: { user: AuthUser }) {
         <p className="text-sm font-semibold uppercase tracking-wide text-blue-600">Relationships</p>
         <h2 className="mt-1 text-3xl font-bold">Deals</h2>
         <p className="mt-2 text-slate-500">Review deal value, status, and related records.</p>
+        {view === 'active' && (user.role === 'admin' || user.role === 'manager' || user.role === 'sales') && <button type="button" onClick={openCreate} disabled={saving} className="mt-4 rounded-lg bg-blue-600 px-4 py-2.5 font-medium text-white hover:bg-blue-700">Add deal</button>}
       </header>
+      {success && <p role="status" className="rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-800 dark:border-green-900 dark:bg-green-950 dark:text-green-200">{success}</p>}
+      {formOpen && <section aria-labelledby="deal-form-title" className={`${cardClass} space-y-5`}>
+        <div><h3 id="deal-form-title" className="text-xl font-semibold">{editingDeal ? 'Edit deal' : 'Create deal'}</h3><p className="mt-1 text-sm text-slate-500">Title, amount and currency are required.</p></div>
+        {formError && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-800 dark:bg-red-950 dark:text-red-200">{formError}</p>}
+        {optionsError && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200" role="status">{optionsError} <button type="button" onClick={() => window.location.reload()} className="underline">Reload options</button></div>}
+        <form onSubmit={submitForm} noValidate className="space-y-5">
+          <div className="grid gap-5 sm:grid-cols-2">
+            <div><label htmlFor="deal-title" className="mb-1 block text-sm font-medium">Title <span aria-hidden="true">*</span></label><input id="deal-title" maxLength={255} required autoComplete="off" value={form.title} onChange={event => updateForm(current => ({ ...current, title: event.target.value }))} className={inputClass} aria-invalid={Boolean(formError && !form.title.trim())} /></div>
+            <div><label htmlFor="deal-currency" className="mb-1 block text-sm font-medium">Currency <span aria-hidden="true">*</span></label><select id="deal-currency" required value={form.currency} onChange={event => updateForm(current => ({ ...current, currency: event.target.value }))} className={inputClass}>{currencyCodes.map(code => <option key={code} value={code}>{code}</option>)}</select></div>
+            <div><label htmlFor="deal-amount" className="mb-1 block text-sm font-medium">Amount <span aria-hidden="true">*</span></label><input id="deal-amount" required inputMode="decimal" autoComplete="off" value={form.amount_major} onChange={event => updateForm(current => ({ ...current, amount_major: event.target.value }))} className={inputClass} aria-describedby="deal-amount-hint" /><p id="deal-amount-hint" className="mt-1 text-xs text-slate-500">Enter major units, e.g. 125.50.</p></div>
+            <div><label htmlFor="deal-form-status" className="mb-1 block text-sm font-medium">Status</label><select id="deal-form-status" value={form.status} onChange={event => updateForm(current => ({ ...current, status: event.target.value as DealStatus }))} className={inputClass}>{dealStatuses.map(item => <option key={item} value={item}>{item[0].toUpperCase() + item.slice(1)}</option>)}</select></div>
+            <div><label htmlFor="deal-customer" className="mb-1 block text-sm font-medium">Customer</label><select id="deal-customer" value={form.customer_id} disabled={optionsLoading} onChange={event => updateForm(current => ({ ...current, customer_id: event.target.value }))} className={inputClass}><option value="">No customer</option>{editingDeal?.customer_id && !customerOptions.some(item => item.id === editingDeal.customer_id) && <option value={editingDeal.customer_id}>{customers.get(editingDeal.customer_id)?.name ?? 'Unknown customer'} (historical)</option>}{customerOptions.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></div>
+            <div><label htmlFor="deal-lead" className="mb-1 block text-sm font-medium">Lead</label><select id="deal-lead" value={form.lead_id} disabled={optionsLoading} onChange={event => updateForm(current => ({ ...current, lead_id: event.target.value }))} className={inputClass}><option value="">No lead</option>{editingDeal?.lead_id && !leadOptions.some(item => item.id === editingDeal.lead_id) && <option value={editingDeal.lead_id}>{leads.get(editingDeal.lead_id)?.title ?? 'Unknown lead'} (historical)</option>}{leadOptions.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}</select></div>
+            <div><label htmlFor="deal-assignee" className="mb-1 block text-sm font-medium">Assigned user</label><select id="deal-assignee" value={form.assigned_user_id} disabled={optionsLoading} onChange={event => updateForm(current => ({ ...current, assigned_user_id: event.target.value }))} className={inputClass}><option value="">Unassigned</option>{editingDeal?.assigned_user_id && !assignableUsers.some(item => item.id === editingDeal.assigned_user_id) && <option value={editingDeal.assigned_user_id}>Unknown user (current assignment)</option>}{assignableUsers.map(item => <option key={item.id} value={item.id}>{item.email} ({item.role})</option>)}</select></div>
+          </div>
+          <div className="flex flex-wrap gap-3"><button type="submit" disabled={saving || optionsLoading} className="rounded-lg bg-blue-600 px-5 py-2 font-medium text-white hover:bg-blue-700">{saving ? 'Saving…' : editingDeal ? 'Save changes' : 'Create deal'}</button><button type="button" disabled={saving} onClick={closeForm} className="rounded-lg border border-slate-300 px-5 py-2 font-medium dark:border-slate-700">Cancel</button></div>
+        </form>
+      </section>}
       <section aria-label="Deal directory" className={`${cardClass} space-y-5`}>
         <div className="flex flex-wrap gap-2" aria-label="Deal archive views">
           {(['active', 'archived'] as const).map(item => <button key={item} type="button" aria-pressed={view === item} onClick={() => changeFilter(() => setView(item))} className={`rounded-lg px-4 py-2 text-sm font-medium capitalize ${view === item ? 'bg-blue-600 text-white' : 'border border-slate-300 hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800'}`}>{item}</button>)}
@@ -153,16 +366,16 @@ export default function Deals({ user }: { user: AuthUser }) {
           <div><label htmlFor="deal-status" className="mb-1 block text-sm font-medium">Status</label><select id="deal-status" value={status} onChange={event => changeFilter(() => setStatus(event.target.value as typeof status))} className={inputClass}><option value="all">All statuses</option>{(['open', 'won', 'lost'] as const).map(item => <option key={item} value={item}>{item[0].toUpperCase() + item.slice(1)}</option>)}</select></div>
           <button type="button" onClick={() => changeFilter(() => { setSearch(''); setStatus('all'); })} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800">Clear filters</button>
         </div>
-        {error && <div className="rounded-lg border border-red-200 bg-red-50 p-4 dark:border-red-900 dark:bg-red-950"><p role="alert" className="text-sm text-red-800 dark:text-red-200">{error}</p><button type="button" onClick={() => setRefreshVersion(value => value + 1)} className="mt-3 rounded-lg bg-blue-600 px-4 py-2 text-sm text-white">Retry</button></div>}
+        {error && <div className="rounded-lg border border-red-200 bg-red-50 p-4 dark:border-red-900 dark:bg-red-950"><p role="alert" className="text-sm text-red-800 dark:text-red-200">{error}</p><button type="button" onClick={() => { setSuccess(''); setRefreshVersion(value => value + 1); }} className="mt-3 rounded-lg bg-blue-600 px-4 py-2 text-sm text-white">Retry</button></div>}
         {loading && <p role="status" className="py-8 text-center text-slate-500">Loading deals…</p>}
         {!loading && !error && deals.length === 0 && <div className="py-10 text-center"><h3 className="font-semibold">{search ? 'No deals match your search' : status !== 'all' ? `No ${status} deals` : view === 'archived' ? 'No archived deals' : 'No deals yet'}</h3><p className="mt-2 text-sm text-slate-500">{search || status !== 'all' ? 'Try changing or clearing the filters.' : view === 'archived' ? 'Archived deal records will appear here.' : 'Deals will appear here when added.'}</p></div>}
         {!loading && !error && deals.length > 0 && <>
-          <div className="overflow-x-auto"><table className="w-full min-w-[1120px] text-left text-sm"><caption className="sr-only">{view === 'active' ? 'Active' : 'Archived'} deals</caption><thead className="border-b border-slate-200 text-xs uppercase tracking-wide text-slate-500 dark:border-slate-800"><tr><th scope="col" className="px-3 py-3">Title</th><th scope="col" className="px-3 py-3">Amount</th><th scope="col" className="px-3 py-3">Status</th><th scope="col" className="px-3 py-3">Customer</th><th scope="col" className="px-3 py-3">Lead</th><th scope="col" className="px-3 py-3">Assigned user</th><th scope="col" className="px-3 py-3">Created</th><th scope="col" className="px-3 py-3">Updated</th></tr></thead>
+          <div className="overflow-x-auto"><table className="w-full min-w-[1120px] text-left text-sm"><caption className="sr-only">{view === 'active' ? 'Active' : 'Archived'} deals</caption><thead className="border-b border-slate-200 text-xs uppercase tracking-wide text-slate-500 dark:border-slate-800"><tr><th scope="col" className="px-3 py-3">Title</th>{view === 'active' && <th scope="col" className="px-3 py-3">Actions</th>}<th scope="col" className="px-3 py-3">Amount</th><th scope="col" className="px-3 py-3">Status</th><th scope="col" className="px-3 py-3">Customer</th><th scope="col" className="px-3 py-3">Lead</th><th scope="col" className="px-3 py-3">Assigned user</th><th scope="col" className="px-3 py-3">Created</th><th scope="col" className="px-3 py-3">Updated</th></tr></thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">{deals.map(deal => {
               const customer = deal.customer_id ? customers.get(deal.customer_id) : undefined;
               const lead = deal.lead_id ? leads.get(deal.lead_id) : undefined;
               const assignedUser = deal.assigned_user_id ? users.get(deal.assigned_user_id) : undefined;
-              return <tr key={deal.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/60"><th scope="row" className="max-w-xs break-words px-3 py-4 font-medium">{deal.title}{deal.archived === 1 && <span className="ml-2 text-xs text-slate-500">Archived · read only</span>}</th><td className="whitespace-nowrap px-3 py-4 tabular-nums">{formatAmount(deal.amount_minor, deal.currency)}</td><td className="px-3 py-4"><span className="rounded-full bg-blue-50 px-2.5 py-1 text-xs font-medium capitalize text-blue-800 dark:bg-blue-950 dark:text-blue-200">{deal.status}</span></td><td className="px-3 py-4">{!deal.customer_id ? '—' : customer ? <>{customer.name}{customer.archived === 1 && <span className="ml-2 text-xs text-amber-700 dark:text-amber-300">Archived</span>}</> : 'Unknown customer'}</td><td className="px-3 py-4">{!deal.lead_id ? '—' : lead ? <>{lead.title}{lead.archived === 1 && <span className="ml-2 text-xs text-amber-700 dark:text-amber-300">Archived</span>}</> : 'Unknown lead'}</td><td className="px-3 py-4">{!deal.assigned_user_id ? 'Unassigned' : assignedUser?.email ?? 'Unknown user'}</td><td className="whitespace-nowrap px-3 py-4">{formatTimestamp(deal.created_at)}</td><td className="whitespace-nowrap px-3 py-4">{formatTimestamp(deal.updated_at)}</td></tr>;
+              return <tr key={deal.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/60"><th scope="row" className="max-w-xs break-words px-3 py-4 font-medium">{deal.title}{deal.archived === 1 && <span className="ml-2 text-xs text-slate-500">Archived · read only</span>}</th>{view === 'active' && <td className="px-3 py-4"><button type="button" onClick={() => openEdit(deal)} disabled={saving} className="rounded-md px-2 py-1 font-medium text-blue-700 underline underline-offset-2 dark:text-blue-300">Edit</button></td>}<td className="whitespace-nowrap px-3 py-4 tabular-nums">{formatAmount(deal.amount_minor, deal.currency)}</td><td className="px-3 py-4"><span className="rounded-full bg-blue-50 px-2.5 py-1 text-xs font-medium capitalize text-blue-800 dark:bg-blue-950 dark:text-blue-200">{deal.status}</span></td><td className="px-3 py-4">{!deal.customer_id ? '—' : customer ? <>{customer.name}{customer.archived === 1 && <span className="ml-2 text-xs text-amber-700 dark:text-amber-300">Archived</span>}</> : 'Unknown customer'}</td><td className="px-3 py-4">{!deal.lead_id ? '—' : lead ? <>{lead.title}{lead.archived === 1 && <span className="ml-2 text-xs text-amber-700 dark:text-amber-300">Archived</span>}</> : 'Unknown lead'}</td><td className="px-3 py-4">{!deal.assigned_user_id ? 'Unassigned' : assignedUser?.email ?? 'Unknown user'}</td><td className="whitespace-nowrap px-3 py-4">{formatTimestamp(deal.created_at)}</td><td className="whitespace-nowrap px-3 py-4">{formatTimestamp(deal.updated_at)}</td></tr>;
             })}</tbody></table></div>
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4 dark:border-slate-800"><p className="text-sm text-slate-500">Page {page} of {pageCount} · {total} matching {total === 1 ? 'deal' : 'deals'}</p><div className="flex gap-2"><button type="button" disabled={page <= 1 || loading} onClick={() => setPage(current => Math.max(1, current - 1))} className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700">Previous</button><button type="button" disabled={loading || page >= pageCount} onClick={() => setPage(current => Math.min(pageCount, current + 1))} className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700">Next</button></div></div>
         </>}
