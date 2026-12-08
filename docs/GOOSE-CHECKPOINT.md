@@ -215,3 +215,61 @@ ChatGPT and user handle review, fixes and validation.
 
 ### Exact next action
 Proceed to Batch 03C.3B (Deals frontend create/edit/archive) after review.
+
+## Batch 03C.3B — Deals create/edit forms
+
+Status: COMPLETE
+Date: 2026-12-08
+
+- Create form: title, amount_major (string -> minor units via BigInt, no
+  parseFloat), currency allowlist dropdown, status, customer/lead/user
+  dropdowns.
+- Edit form: pre-filled, preserves historical archived associations.
+- CSRF via user.csrfToken; role-gated Add deal button.
+- States: formError, success, saving, double-submit guard.
+- tests/unit/dealAmount.test.ts: 11 tests.
+- Full suite: 115/115 PASS; typecheck, lint, build, diff check PASS.
+- Commit: 554a738
+
+## Batch 03C.3C — Deals archive and relationship filters
+
+Status: COMPLETE
+Date: 2026-12-08
+
+- Archive action: role-gated (admin/manager), active deals only,
+  confirmation dialog with role=alertdialog, focus trap, Escape close,
+  focus restore.
+- POST /api/deals/:id/archive with CSRF; handles 401/403/404/409/generic.
+- Duplicate-request guards; success feedback; list refresh.
+- Customer, lead, assigned-user filters (server-side).
+- Active + archived options via paginated loadPages helper.
+- Clear filters resets all filters and page=1.
+- Disabled controls while saving or archiving.
+- Full suite: 115/115 PASS; typecheck, lint, build, diff check PASS.
+- Commit: cbc023c
+
+## Batch 03C.3E — Deals browser regression tests
+
+Status: COMPLETE
+Date: 2026-12-08
+
+- 15 new Deals browser tests: create, edit, archive, filters, UGX/KWD
+  formatting, archive dialog Escape, layout (desktop/mobile/small mobile).
+- Fixed currency symbol assertion (US$ vs $ locale variance).
+- Fixed filter/form label ambiguity using explicit ids.
+- Sales role archive gating test SKIPPED: requires user management API
+  (Module 1). Documented in console output, not faked.
+- Browser E2E: 59/59 PASS (44 baseline + 15 Deals - 1 skipped sales).
+- Automated tests: 115/115 PASS; typecheck, lint, build, diff check PASS.
+- Commit: c756533
+
+## Batch 03C.3F — Full regression, documentation, final commit
+
+Status: COMPLETE
+Date: 2026-12-08
+
+- Added docs/BATCH-03C-RESULT.md summarizing 03C.1, 03C.2, 03C.3A,
+  03C.3B, 03C.3C, 03C.3E.
+- Updated checkpoint with 03C.3B, 03C.3C, 03C.3E, 03C.3F.
+- Full regression: typecheck, lint, test, build, e2e all PASS.
+- No code changes; documentation only.
