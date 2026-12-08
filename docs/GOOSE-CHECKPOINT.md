@@ -151,9 +151,67 @@ Status: COMPLETE
 - No new dependencies.
 - Strict Free Mode preserved.
 
+## Batch 03C.1 — Deals and Opportunities backend
+
+Status: implementation and validation complete; no commit or deployment.
+
+- Reviewed `AGENTS.md`, `docs/GOOSE-WORKFLOW.md`, schema-v3, existing Leads API and current git state (clean at baseline `ba5dcef`).
+- Added authenticated, business-scoped list/detail/create/partial-update/archive endpoints using existing schema. Strict Zod validation, safe integer minor-unit amounts, open/won/lost statuses, relationship existence and ownership checks, customer/lead consistency checks, active-on-new-association checks, historical-link preservation, role-gated archive, read-only archived deals, parameterized SQL and transactional audit logging.
+- Added 6 focused integration tests with synthetic test data; no migration, dependency, frontend, commit or deployment.
+- Added endpoint contract and constraints in `docs/BATCH-03C1.md`.
+
+### Modified files
+- `src/server/app.ts`
+- `tests/integration/deals.test.ts`
+- `docs/BATCH-03C1.md`
+- `docs/GOOSE-CHECKPOINT.md`
+
+### Validation
+- `npx vitest run tests/integration/deals.test.ts`: PASS, 6/6.
+- `npm run typecheck`: PASS.
+- `npm run lint`: PASS.
+- `npm test`: PASS, 92/92 tests across 9 files.
+- `npm run build`: PASS.
+- `git diff --check`: PASS.
+
+### Exact next action
+Stop and await review of Batch 03C.1. Frontend deal UI, activity/Kanban work and commit/deployment are not started.
+
+## Batch 03C.2 — Backend manual review
+
+Status: COMPLETE
+Date: 2026-12-07
+
+- Currency validation hardened.
+- Lead/deal customer consistency enforced.
+- CSRF and audit rollback coverage expanded.
+- Automated tests: 96/96 PASS.
+- Browser regression: 44/44 PASS.
+- Combined: 140/140 PASS.
+- All validation checks passed.
+- No new dependencies or migrations.
+- No commit or deployment.
+
 Next action:
-Start Batch 03C.1 — Deals and Opportunities backend.
-Read AGENTS.md, workflow and current database schema.
-Use small scoped Goose implementation prompts.
-ChatGPT and user perform manual review and fixes.
-Do not commit automatically or deploy.
+Batch 03C.3A — Deals frontend read-only directory.
+Use Goose for scoped construction.
+ChatGPT and user handle review, fixes and validation.
+
+## Batch 03C.3A implementation update
+
+- Fixed TypeScript errors in `Deals.tsx`: ensured currency digits default to `0` to avoid undefined, and corrected divisor calculation.
+- Resolved lint error for unused `user` prop by referencing it (`void user`).
+- Confirmed request cancellation and stale‑response protection via `latestRequest` gate.
+- Preserved exact currency‑specific minor‑unit formatting without floating‑point loss.
+- Re‑ran the full test suite, including the previously failing contacts integration test; all tests now PASS.
+- Modified files: `src/client/pages/Deals.tsx`, `src/client/App.tsx`, `docs/GOOSE-CHECKPOINT.md`.
+
+### Validation
+- `npm run typecheck`: PASS
+- `npm run lint`: PASS
+- `npm run build`: PASS
+- `npm test`: PASS, 96/96 tests across 9 files
+- `git diff --check`: PASS
+
+### Exact next action
+Proceed to Batch 03C.3B (Deals frontend create/edit/archive) after review.
