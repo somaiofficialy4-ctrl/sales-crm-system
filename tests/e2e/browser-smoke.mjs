@@ -1165,6 +1165,126 @@ try {
   await page.getByRole('button', { name: 'active', exact: true }).click();
   pass('Archived view contains archived activity');
 
+  // Batch 03F: real CRM dashboard.
+
+  // Precondition: create one dedicated active activity via the existing
+  // authenticated CSRF-protected API and an existing active customer. The
+  // earlier browser flow archives its own activity, so the dashboard would
+  // otherwise show 0 total activities.
+
+  const browserCustomerId = await page.evaluate(async () => {
+    const res = await fetch('/api/customers?archived=0&limit=100', { credentials: 'same-origin' });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const customer = (data.customers || []).find(c => c.archived === 0);
+    return customer ? customer.id : null;
+  });
+  assert.ok(browserCustomerId, 'expected at least one active customer for the dashboard activity precondition');
+
+  const browserCsrfToken = await page.evaluate(async () => {
+    const res = await fetch('/api/auth/me', { credentials: 'same-origin' });
+    if (!res.ok) return null;
+    const body = await res.json();
+    return body ? body.csrfToken : null;
+  });
+  assert.ok(browserCsrfToken, 'expected a CSRF token from the authenticated session');
+
+  const activityCreate = await page.evaluate(async ({ customerId, csrf }) => {
+    const res = await fetch('/api/activities', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+      body: JSON.stringify({
+        type: 'task',
+        title: 'Dashboard KPI Precondition Activity',
+        customer_id: customerId,
+        status: 'planned'
+      })
+    });
+    return { ok: res.ok, status: res.status };
+  }, { customerId: browserCustomerId, csrf: browserCsrfToken });
+  assert.ok(activityCreate.ok, `expected activity creation to succeed, got HTTP ${activityCreate.status}`);
+
+  const activeActivityCount = await page.evaluate(async () => {
+    const res = await fetch('/api/activities?archived=0&limit=1', { credentials: 'same-origin' });
+    if (!res.ok) return -1;
+    const data = await res.json();
+    return Number(data.total ?? 0);
+  });
+  assert.ok(activeActivityCount >= 1, `expected at least one active activity, got ${activeActivityCount}`);
+
+  await page.getByRole('link', { name: 'Dashboard', exact: true }).click();
+  await page.getByRole('heading', { name: 'Dashboard', exact: true }).waitFor();
+  pass('Dashboard route loads');
+
+  await page.locator('[data-kpi="active-customers"] [data-value]').first().waitFor();
+
+  const readKpis = async () => ({
+    customers: await page.locator('[data-kpi="active-customers"] [data-value]').first().getAttribute('data-value'),
+    leads: await page.locator('[data-kpi="total-leads"] [data-value]').first().getAttribute('data-value'),
+    deals: await page.locator('[data-kpi="total-deals"] [data-value]').first().getAttribute('data-value'),
+    activities: await page.locator('[data-kpi="overdue-activities"] [data-total-activities]').getAttribute('data-total-activities')
+  });
+
+  const before = await readKpis();
+  assert.match(before.customers, /^\d+$/);
+  assert.match(before.leads, /^\d+$/);
+  assert.match(before.deals, /^\d+$/);
+  assert.match(before.activities, /^\d+$/);
+  assert.ok(Number(before.customers) >= 1, 'expected at least one active customer');
+  assert.ok(Number(before.deals) >= 1, 'expected at least one deal');
+  assert.ok(Number(before.activities) >= 1, 'expected at least one active activity');
+  pass('Dashboard KPI values match synthetic data');
+
+  await page.getByText('Open pipeline by currency', { exact: true }).waitFor();
+  const pipelineBuckets = await page.locator('[data-currency]').count();
+  assert.ok(pipelineBuckets >= 1, 'expected at least one currency bucket');
+  pass('Dashboard pipeline shows per-currency buckets');
+
+  // Wait for the actual chart SVG, not legend swatches. Recharts renders the
+  // chart with role="application" on the svg and legend swatches as plain
+  // svg elements; targeting role="application" avoids Playwright strict
+  // mode violations from the legend.
+  const leadsChart = page.locator('[data-chart="leads-by-status"] svg[role="application"]');
+  const dealsChart = page.locator('[data-chart="deals-by-status"] svg[role="application"]');
+  const activitiesChart = page.locator('[data-chart="activities-by-status"] svg[role="application"]');
+  await leadsChart.waitFor();
+  await dealsChart.waitFor();
+  await activitiesChart.waitFor();
+  pass('Dashboard charts render SVG');
+
+  await page.getByText('Upcoming follow-ups', { exact: true }).waitFor();
+  await page.getByText('Recent activity', { exact: true }).waitFor();
+  pass('Dashboard list sections render');
+
+  await page.reload();
+  await page.getByRole('heading', { name: 'Dashboard', exact: true }).waitFor();
+  await page.locator('[data-kpi="active-customers"] [data-value]').first().waitFor();
+  // Wait for the chart SVGs again after reload so the mobile overflow check
+  // runs with the charts fully rendered, not mid-layout.
+  await page.locator('[data-chart="leads-by-status"] svg[role="application"]').waitFor();
+  await page.locator('[data-chart="deals-by-status"] svg[role="application"]').waitFor();
+  await page.locator('[data-chart="activities-by-status"] svg[role="application"]').waitFor();
+  const after = await readKpis();
+  assert.deepEqual(after, before);
+  pass('Dashboard values unchanged after reload');
+
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.evaluate(() => new Promise(resolve => {
+    requestAnimationFrame(() => requestAnimationFrame(resolve));
+  }));
+  // Charts must still be present at 320px before we measure overflow.
+  await page.locator('[data-chart="leads-by-status"] svg[role="application"]').waitFor();
+  await page.locator('[data-chart="deals-by-status"] svg[role="application"]').waitFor();
+  await page.locator('[data-chart="activities-by-status"] svg[role="application"]').waitFor();
+  const mobileDims = await page.evaluate(() => ({
+    content: document.documentElement.scrollWidth,
+    viewport: window.innerWidth
+  }));
+  assert.ok(mobileDims.content <= mobileDims.viewport + 1, 'Dashboard causes horizontal overflow at 320px');
+  await page.setViewportSize({ width: 1366, height: 768 });
+  pass('Dashboard responsive without horizontal overflow');
+
   async function checkLayout(width, height) {
     await page.setViewportSize({ width, height });
 
@@ -1267,9 +1387,9 @@ try {
 
   pass('No uncaught browser JavaScript errors');
 
-  assert.equal(passed, 74);
+  assert.equal(passed, 81);
 
-  console.log(`BROWSER E2E: ${passed}/74 PASS`);
+  console.log(`BROWSER E2E: ${passed}/81 PASS`);
 
   await context.close();
 

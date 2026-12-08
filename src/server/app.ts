@@ -1,4 +1,5 @@
 import { currencyCodeSet as currencyCodes } from '../shared/currency';
+import { amountMinorToMajorInput } from '../shared/money';
 import express from 'express';
 import type {
   Request,
@@ -1319,6 +1320,167 @@ export function createApp(db: DatabaseSync) {
       db.exec('COMMIT');
     } catch (e) { db.exec('ROLLBACK'); throw e; }
     res.json({ message: 'Activity archived' });
+  });
+
+
+  // CRM Dashboard Endpoint (schema v3, read-only aggregation).
+  //
+  // Per-currency sums are accumulated in BigInt from individual
+  // deals.amount_minor values. SQL SUM() is not used because integer SUM()
+  // raises a runtime overflow error at the signed 64-bit limit (it does not
+  // promote to REAL), and floating-point promotion would in any case lose
+  // precision above 2^53. Reading per-row integers and summing in BigInt
+  // avoids both failure modes.
+  app.get('/api/dashboard', (req, res) => {
+    if (!getSession(req)) { res.status(401).json({ error: 'Not authenticated' }); return; }
+    const business = db.prepare('SELECT id FROM businesses LIMIT 1').get();
+    if (!business) { res.status(400).json({ error: 'Business not configured' }); return; }
+    const businessId = business.id as string;
+
+    const activeCustomers = Number(db.prepare(
+      'SELECT COUNT(*) AS n FROM customers WHERE business_id = ? AND archived = 0'
+    ).get(businessId)?.n ?? 0);
+
+    const activeContacts = Number(db.prepare(`
+      SELECT COUNT(*) AS n FROM contacts
+      JOIN customers ON customers.id = contacts.customer_id
+      WHERE customers.business_id = ? AND contacts.archived = 0 AND customers.archived = 0
+    `).get(businessId)?.n ?? 0);
+
+    const leadRows = db.prepare(`
+      SELECT status, COUNT(*) AS n FROM leads
+      WHERE business_id = ? AND archived = 0
+      GROUP BY status
+    `).all(businessId) as { status: string; n: number }[];
+    const leadStatuses = ['new', 'contacted', 'qualified', 'converted', 'lost'] as const;
+    const leadsByStatus = Object.fromEntries(leadStatuses.map(st => [st, 0])) as Record<string, number>;
+    for (const row of leadRows) if (row.status in leadsByStatus) leadsByStatus[row.status] = Number(row.n);
+    const totalLeads = Number(db.prepare(
+      'SELECT COUNT(*) AS n FROM leads WHERE business_id = ? AND archived = 0'
+    ).get(businessId)?.n ?? 0);
+
+    const dealRows = db.prepare(`
+      SELECT status, COUNT(*) AS n FROM deals
+      WHERE business_id = ? AND archived = 0
+      GROUP BY status
+    `).all(businessId) as { status: string; n: number }[];
+    const dealStatuses = ['open', 'won', 'lost'] as const;
+    const dealsByStatus = Object.fromEntries(dealStatuses.map(st => [st, 0])) as Record<string, number>;
+    for (const row of dealRows) if (row.status in dealsByStatus) dealsByStatus[row.status] = Number(row.n);
+    const totalDeals = Number(db.prepare(
+      'SELECT COUNT(*) AS n FROM deals WHERE business_id = ? AND archived = 0'
+    ).get(businessId)?.n ?? 0);
+
+    function formatBigIntMajor(totalMinor: bigint, currency: string): string {
+      const digits = new Intl.NumberFormat(undefined, { style: 'currency', currency }).resolvedOptions().maximumFractionDigits;
+      if (digits === undefined) return totalMinor.toString();
+      if (digits === 0) return totalMinor.toString();
+      const factor = 10n ** BigInt(digits);
+      const whole = totalMinor / factor;
+      const fraction = totalMinor % factor;
+      const fracStr = fraction.toString().padStart(digits, '0');
+      return `${whole.toString()}.${fracStr}`;
+    }
+
+    type SafeBucket = {
+      currency: string;
+      count: number;
+      total_minor: number | null;
+      total_major: string;
+      overflow: boolean;
+    };
+
+    function aggregatePerCurrency(status: 'open' | 'won'): SafeBucket[] {
+      const rows = db.prepare(`
+        SELECT currency, amount_minor FROM deals
+        WHERE business_id = ? AND archived = 0 AND status = ?
+        ORDER BY currency ASC, id ASC
+      `).all(businessId, status) as { currency: string; amount_minor: number }[];
+      const grouped = new Map<string, { count: number; total: bigint }>();
+      for (const row of rows) {
+        const cur = String(row.currency);
+        const current = grouped.get(cur) ?? { count: 0, total: 0n };
+        current.count += 1;
+        current.total += BigInt(row.amount_minor);
+        grouped.set(cur, current);
+      }
+      const maxSafe = BigInt(Number.MAX_SAFE_INTEGER);
+      const out: SafeBucket[] = [];
+      for (const [currency, { count, total }] of [...grouped.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+        if (total < 0n || total > maxSafe) {
+          out.push({
+            currency,
+            count,
+            total_minor: null,
+            total_major: formatBigIntMajor(total, currency),
+            overflow: true
+          });
+        } else {
+          const minorNumber = Number(total);
+          out.push({
+            currency,
+            count,
+            total_minor: minorNumber,
+            total_major: amountMinorToMajorInput(minorNumber, currency),
+            overflow: false
+          });
+        }
+      }
+      return out;
+    }
+
+    const pipelineByCurrency = aggregatePerCurrency('open');
+    const wonByCurrency = aggregatePerCurrency('won');
+
+    const activityStatusRows = db.prepare(`
+      SELECT status, COUNT(*) AS n FROM activities
+      WHERE business_id = ? AND archived = 0
+      GROUP BY status
+    `).all(businessId) as { status: string; n: number }[];
+    const activitiesByStatus = { planned: 0, completed: 0, cancelled: 0 } as Record<string, number>;
+    for (const row of activityStatusRows) if (row.status in activitiesByStatus) activitiesByStatus[row.status] = Number(row.n);
+    const totalActivities = Number(db.prepare(
+      'SELECT COUNT(*) AS n FROM activities WHERE business_id = ? AND archived = 0'
+    ).get(businessId)?.n ?? 0);
+    const nowIso = new Date().toISOString();
+    const overdueActivities = Number(db.prepare(`
+      SELECT COUNT(*) AS n FROM activities
+      WHERE business_id = ? AND archived = 0 AND status = 'planned'
+        AND due_at IS NOT NULL AND due_at < ?
+    `).get(businessId, nowIso)?.n ?? 0);
+
+    const upcoming = db.prepare(`
+      SELECT id, type, status, title, due_at, customer_id, lead_id, deal_id, assigned_user_id
+      FROM activities
+      WHERE business_id = ? AND archived = 0 AND status = 'planned'
+        AND due_at IS NOT NULL AND due_at >= ?
+      ORDER BY due_at ASC, id ASC
+      LIMIT 10
+    `).all(businessId, nowIso);
+
+    const recent = db.prepare(`
+      SELECT id, type, status, title, due_at, completed_at, created_at,
+             customer_id, lead_id, deal_id, assigned_user_id
+      FROM activities
+      WHERE business_id = ? AND archived = 0
+      ORDER BY created_at DESC, id DESC
+      LIMIT 10
+    `).all(businessId);
+
+    res.json({
+      customers: { active: activeCustomers, activeContacts },
+      leads: { total: totalLeads, byStatus: leadsByStatus },
+      deals: { total: totalDeals, byStatus: dealsByStatus },
+      pipeline: { byCurrency: pipelineByCurrency, wonByCurrency },
+      activities: {
+        total: totalActivities,
+        byStatus: activitiesByStatus,
+        overdue: overdueActivities
+      },
+      upcomingFollowUps: upcoming,
+      recentActivities: recent,
+      generatedAt: nowIso
+    });
   });
 
   // Fallback for unknown API routes
