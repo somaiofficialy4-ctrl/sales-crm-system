@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import request from 'supertest';
@@ -113,7 +113,7 @@ CREATE TABLE businesses (
       const db = openDatabase(path);
       try {
         const version = db.prepare('PRAGMA user_version').get();
-        expect(version?.user_version).toBe(4);
+        expect(version?.user_version).toBe(5);
         expect(db.prepare('PRAGMA journal_mode').get()?.journal_mode).toBe('wal');
 
         const tables = db.prepare(
@@ -155,7 +155,7 @@ CREATE TABLE businesses (
       legacy.close();
       const db = openDatabase(path);
       try {
-        expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(4);
+        expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(5);
         expect(db.prepare('SELECT id, email FROM users').get()).toMatchObject({ id: 'synthetic-user', email: 'migration@example.test' });
         expect(db.prepare('SELECT token_hash, user_id FROM sessions').get()).toMatchObject({ token_hash: 'synthetic-session-hash', user_id: 'synthetic-user' });
         expect(db.prepare('SELECT event FROM audit_logs').get()?.event).toBe('synthetic_event');
@@ -232,7 +232,7 @@ CREATE TABLE businesses (
       db.close();
       const migrated = openDatabase(path);
       try {
-        expect(migrated.prepare('PRAGMA user_version').get()?.user_version).toBe(4);
+        expect(migrated.prepare('PRAGMA user_version').get()?.user_version).toBe(5);
         expect(migrated.prepare('SELECT name FROM businesses WHERE id = ?').get('legacy-business')?.name).toBe('Synthetic Legacy');
         expect(migrated.prepare('SELECT name FROM customers WHERE id = ?').get('legacy-customer')?.name).toBe('Legacy Customer');
         expect(migrated.prepare('PRAGMA integrity_check').get()?.integrity_check).toBe('ok');
@@ -413,7 +413,7 @@ CREATE TABLE businesses (
             child.stderr.on('data', chunk => { errorOutput += chunk.toString(); });
             child.once('error', reject);
             child.once('close', code => {
-              if (code !== 0 || output.trim() !== '4') {
+              if (code !== 0 || output.trim() !== '5') {
                 reject(new Error(`Concurrent migration failed: code=${code}, output=${output}, stderr=${errorOutput}`));
                 return;
               }
@@ -450,7 +450,7 @@ CREATE TABLE businesses (
       }
     });
 
-    for (const version of [-1, 5]) {
+    for (const version of [-1, 6]) {
       withTemporaryDatabase(path => {
         const db = new DatabaseSync(path);
         db.exec(`PRAGMA user_version = ${version}`);
@@ -633,39 +633,82 @@ CREATE TABLE businesses (
     } finally { db.close(); }
   });
 
-  it('enforces inventory movement row constraints (no triggers yet)', () => {
+  it('enforces inventory movement triggers and atomic stock updates under v5', () => {
     const db = openDatabase(':memory:');
     try {
       const now = '2026-01-01T00:00:00.000Z';
       db.prepare('INSERT INTO businesses (id, name, created_at) VALUES (?, ?, ?)').run('biz', 'B', now);
       db.prepare("INSERT INTO users (id, email, password_hash, salt, role, created_at) VALUES ('u1', 'u@example.test', 'h', 's', 'admin', ?)").run(now);
+
+      // New products must start at stock_quantity = 0.
+      expect(() => db.prepare(`INSERT INTO products
+        (id, business_id, sku, name, price_minor, cost_minor, currency, stock_quantity, created_at, updated_at)
+        VALUES ('prod-bad', 'biz', 'SKU', 'Prod', 100, 50, 'USD', 5, ?, ?)`).run(now, now)).toThrow();
+
       db.prepare(`INSERT INTO products
         (id, business_id, sku, name, price_minor, cost_minor, currency, created_at, updated_at)
         VALUES ('prod', 'biz', 'SKU', 'Prod', 100, 50, 'USD', ?, ?)`).run(now, now);
 
-      const ins = (id: string, type: string, delta: number, before: number, after: number, reason = 'ok', createdBy = 'u1') =>
+      const movement = (id: string, seq: number, type: string, delta: number, before: number, after: number, reason = 'ok', createdBy = 'u1') =>
         db.prepare(`INSERT INTO inventory_movements
-          (id, business_id, product_id, movement_type, quantity_delta, quantity_before, quantity_after, reason, created_by, created_at)
-          VALUES (?, 'biz', 'prod', ?, ?, ?, ?, ?, ?, ?)`)
-          .run(id, type, delta, before, after, reason, createdBy, now);
+          (id, business_id, product_id, ledger_seq, movement_type, quantity_delta, quantity_before, quantity_after, reason, created_by, created_at)
+          VALUES (?, 'biz', 'prod', ?, ?, ?, ?, ?, ?, ?, ?)`)
+          .run(id, seq, type, delta, before, after, reason, createdBy, now);
 
-      ins('m-in', 'in', 5, 0, 5);
-      ins('m-out', 'out', -2, 5, 3);
-      ins('m-adj', 'adjustment', -1, 3, 2);
+      movement('m-in', 1, 'in', 5, 0, 5);
+      expect(db.prepare("SELECT stock_quantity FROM products WHERE id = 'prod'").get()?.stock_quantity).toBe(5);
+      movement('m-out', 2, 'out', -2, 5, 3);
+      expect(db.prepare("SELECT stock_quantity FROM products WHERE id = 'prod'").get()?.stock_quantity).toBe(3);
+      movement('m-adj', 3, 'adjustment', -1, 3, 2);
+      expect(db.prepare("SELECT stock_quantity FROM products WHERE id = 'prod'").get()?.stock_quantity).toBe(2);
 
-      expect(() => ins('m-bad-in', 'in', -1, 2, 1)).toThrow();
-      expect(() => ins('m-bad-out', 'out', 1, 2, 3)).toThrow();
-      expect(() => ins('m-bad-adj', 'adjustment', 0, 2, 2)).toThrow();
-      expect(() => ins('m-bad-type', 'sideways', 1, 2, 3)).toThrow();
-      expect(() => ins('m-bad-arith', 'in', 3, 2, 6)).toThrow();
-      expect(() => ins('m-neg-before', 'in', 3, -1, 2)).toThrow();
-      expect(() => ins('m-neg-after', 'out', -3, 2, -1)).toThrow();
-      expect(() => ins('m-empty-reason', 'in', 1, 2, 3, '   ')).toThrow();
-      expect(() => ins('m-bad-user', 'in', 1, 2, 3, 'ok', 'missing-user')).toThrow();
-      expect(() => ins('m-delta-over', 'in', 9007199254740992, 0, 9007199254740992)).toThrow();
+      // Direction, arithmetic, safe-integer, stale-before and sequence
+      // violations.
+      expect(() => movement('m-bad-in', 4, 'in', -1, 2, 1)).toThrow();
+      expect(() => movement('m-bad-out', 4, 'out', 1, 2, 3)).toThrow();
+      expect(() => movement('m-bad-adj', 4, 'adjustment', 0, 2, 2)).toThrow();
+      expect(() => movement('m-bad-type', 4, 'sideways', 1, 2, 3)).toThrow();
+      expect(() => movement('m-stale-before', 4, 'in', 1, 99, 100)).toThrow();
+      expect(() => movement('m-insufficient', 4, 'out', -100, 2, -98)).toThrow();
+      expect(() => movement('m-empty-reason', 4, 'in', 1, 2, 3, '   ')).toThrow();
+      expect(() => movement('m-bad-user', 4, 'in', 1, 2, 3, 'ok', 'missing-user')).toThrow();
+      expect(() => movement('m-delta-over', 4, 'in', 9007199254740992, 2, 9007199254740994)).toThrow();
+      expect(() => movement('m-seq-skip', 5, 'in', 1, 2, 3)).toThrow();
+      expect(() => movement('m-seq-neg', -1, 'in', 1, 2, 3)).toThrow();
+      expect(() => movement('m-seq-dup', 3, 'in', 1, 2, 3)).toThrow();
+
+      expect(() => movement('m-bad-arith', 4, 'in', 3, 2, 6)).toThrow();
+      expect(() => movement('m-neg-before', 4, 'in', 3, -1, 2)).toThrow();
+      expect(() => movement('m-neg-after', 4, 'out', -3, 2, -1)).toThrow();
 
       const cols = db.prepare("PRAGMA table_info(inventory_movements)").all().map(c => c.name);
       expect(cols).not.toContain('archived');
+
+      // Duplicate id rejection.
+      expect(() => movement('m-in', 4, 'in', 1, 2, 3)).toThrow('Duplicate inventory movement id');
+
+      // Movement is immutable.
+      expect(() => db.prepare("UPDATE inventory_movements SET reason = 'x' WHERE id = 'm-in'").run()).toThrow();
+      expect(() => db.prepare("DELETE FROM inventory_movements WHERE id = 'm-in'").run()).toThrow();
+
+      // Direct stock manipulation is rejected.
+      expect(() => db.prepare("UPDATE products SET stock_quantity = 999 WHERE id = 'prod'").run()).toThrow();
+
+      // 0 -> 5 -> 0 replay-to-5 attack is rejected. Historical movement
+      // m-in has before=0, after=5, but it is not the latest movement.
+      db.prepare(`INSERT INTO inventory_movements
+        (id, business_id, product_id, ledger_seq, movement_type, quantity_delta, quantity_before, quantity_after, reason, created_by, created_at)
+        VALUES ('m-zero', 'biz', 'prod', 4, 'out', -2, 2, 0, 'cycle', 'u1', ?)`).run(now);
+      expect(db.prepare("SELECT stock_quantity FROM products WHERE id = 'prod'").get()?.stock_quantity).toBe(0);
+      expect(() => db.prepare("UPDATE products SET stock_quantity = 5 WHERE id = 'prod'").run()).toThrow();
+
+      // Stock still equals latest movement's quantity_after.
+      expect(db.prepare("SELECT stock_quantity FROM products WHERE id = 'prod'").get()?.stock_quantity).toBe(0);
+
+      // Archived product protection.
+      db.prepare("UPDATE products SET archived = 1 WHERE id = 'prod'").run();
+      expect(() => db.prepare("UPDATE products SET name = 'renamed' WHERE id = 'prod'").run()).toThrow();
+      expect(() => movement('m-archived', 5, 'in', 1, 0, 1)).toThrow();
 
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
       expect(db.prepare('PRAGMA integrity_check').get()?.integrity_check).toBe('ok');
@@ -1097,7 +1140,7 @@ CREATE TABLE businesses (
 
       const db = openDatabase(path);
       try {
-        expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(4);
+        expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(5);
         expect(db.prepare("SELECT name FROM customers WHERE id = 'c1'").get()?.name).toBe('Cust');
         expect(db.prepare("SELECT title FROM leads WHERE id = 'l1'").get()?.title).toBe('Lead');
         expect(db.prepare("SELECT title FROM deals WHERE id = 'd1'").get()?.title).toBe('Deal');
@@ -1531,4 +1574,346 @@ CREATE TABLE businesses (
       } finally { check.close(); }
     });
   });
+
+  it('rejects product and category identity, business ownership, and replacement changes', () => {
+    const db = openDatabase(':memory:');
+    try {
+      const now = '2026-01-01T00:00:00.000Z';
+      db.prepare('INSERT INTO businesses (id, name, created_at) VALUES (?, ?, ?)').run('biz-a', 'A', now);
+      db.prepare('INSERT INTO businesses (id, name, created_at) VALUES (?, ?, ?)').run('biz-b', 'B', now);
+      db.prepare(`INSERT INTO product_categories (id, business_id, name, created_at, updated_at)
+        VALUES ('cat-a', 'biz-a', 'Cat A', ?, ?)`).run(now, now);
+      db.prepare(`INSERT INTO products
+        (id, business_id, category_id, sku, name, price_minor, cost_minor, currency, created_at, updated_at)
+        VALUES ('prod-a', 'biz-a', 'cat-a', 'SKU-A', 'P', 100, 50, 'USD', ?, ?)`).run(now, now);
+
+      expect(() => db.prepare("UPDATE products SET id = 'prod-z' WHERE id = 'prod-a'").run()).toThrow();
+      expect(() => db.prepare("UPDATE products SET business_id = 'biz-b' WHERE id = 'prod-a'").run()).toThrow();
+      expect(() => db.prepare("UPDATE product_categories SET id = 'cat-z' WHERE id = 'cat-a'").run()).toThrow();
+      expect(() => db.prepare("UPDATE product_categories SET business_id = 'biz-b' WHERE id = 'cat-a'").run()).toThrow();
+      expect(() => db.prepare("DELETE FROM products WHERE id = 'prod-a'").run()).toThrow();
+      expect(() => db.prepare("DELETE FROM product_categories WHERE id = 'cat-a'").run()).toThrow();
+
+      // Duplicate id and SKU/category name conflicts blocked explicitly.
+      expect(() => db.prepare(`INSERT INTO products
+        (id, business_id, sku, name, price_minor, cost_minor, currency, created_at, updated_at)
+        VALUES ('prod-a', 'biz-a', 'SKU-OTHER', 'X', 100, 50, 'USD', ?, ?)`).run(now, now)).toThrow();
+      expect(() => db.prepare(`INSERT INTO products
+        (id, business_id, sku, name, price_minor, cost_minor, currency, created_at, updated_at)
+        VALUES ('prod-dup-sku', 'biz-a', 'sku-a', 'X', 100, 50, 'USD', ?, ?)`).run(now, now)).toThrow();
+      expect(() => db.prepare(`INSERT OR IGNORE INTO products
+        (id, business_id, sku, name, price_minor, cost_minor, currency, created_at, updated_at)
+        VALUES ('prod-dup-sku2', 'biz-a', 'SKU-A', 'X', 100, 50, 'USD', ?, ?)`).run(now, now)).toThrow();
+      expect(() => db.prepare(`INSERT INTO product_categories
+        (id, business_id, name, created_at, updated_at)
+        VALUES ('cat-dup', 'biz-a', 'cat a', ?, ?)`).run(now, now)).toThrow();
+      expect(() => db.prepare(`INSERT OR IGNORE INTO product_categories
+        (id, business_id, name, created_at, updated_at)
+        VALUES ('cat-dup2', 'biz-a', 'Cat A', ?, ?)`).run(now, now)).toThrow();
+
+      // Archived category cannot be newly linked; existing link preserved.
+      db.prepare("UPDATE product_categories SET archived = 1 WHERE id = 'cat-a'").run();
+      expect(() => db.prepare(`INSERT INTO products
+        (id, business_id, category_id, sku, name, price_minor, cost_minor, currency, created_at, updated_at)
+        VALUES ('prod-b', 'biz-a', 'cat-a', 'SKU-B', 'P', 100, 50, 'USD', ?, ?)`).run(now, now)).toThrow();
+      expect(() => db.prepare("UPDATE product_categories SET description = 'x' WHERE id = 'cat-a'").run()).toThrow();
+
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    } finally { db.close(); }
+  });
+
+  it('rejects replacement and conflict-resolution bypasses on the ledger', () => {
+    const db = openDatabase(':memory:');
+    try {
+      const now = '2026-01-01T00:00:00.000Z';
+      db.prepare('INSERT INTO businesses (id, name, created_at) VALUES (?, ?, ?)').run('biz', 'B', now);
+      db.prepare("INSERT INTO users (id, email, password_hash, salt, role, created_at) VALUES ('u1', 'u@example.test', 'h', 's', 'admin', ?)").run(now);
+      db.prepare(`INSERT INTO products
+        (id, business_id, sku, name, price_minor, cost_minor, currency, created_at, updated_at)
+        VALUES ('prod', 'biz', 'SKU', 'P', 100, 50, 'USD', ?, ?)`).run(now, now);
+      db.prepare(`INSERT INTO inventory_movements
+        (id, business_id, product_id, ledger_seq, movement_type, quantity_delta, quantity_before, quantity_after, reason, created_by, created_at)
+        VALUES ('m1', 'biz', 'prod', 1, 'in', 5, 0, 5, 'ok', 'u1', ?)`).run(now);
+
+      expect(() => db.prepare(`INSERT OR REPLACE INTO inventory_movements
+        (id, business_id, product_id, ledger_seq, movement_type, quantity_delta, quantity_before, quantity_after, reason, created_by, created_at)
+        VALUES ('m1', 'biz', 'prod', 1, 'in', 5, 0, 5, 'ok', 'u1', ?)`).run(now)).toThrow();
+      expect(() => db.prepare(`INSERT OR IGNORE INTO inventory_movements
+        (id, business_id, product_id, ledger_seq, movement_type, quantity_delta, quantity_before, quantity_after, reason, created_by, created_at)
+        VALUES ('m1', 'biz', 'prod', 1, 'in', 5, 0, 5, 'ok', 'u1', ?)`).run(now)).toThrow();
+      expect(() => db.prepare(`REPLACE INTO inventory_movements
+        (id, business_id, product_id, ledger_seq, movement_type, quantity_delta, quantity_before, quantity_after, reason, created_by, created_at)
+        VALUES ('m1', 'biz', 'prod', 1, 'in', 5, 0, 5, 'ok', 'u1', ?)`).run(now)).toThrow();
+      expect(db.prepare("SELECT COUNT(*) AS n FROM inventory_movements WHERE id = 'm1'").get()?.n).toBe(1);
+      expect(db.prepare("SELECT stock_quantity FROM products WHERE id = 'prod'").get()?.stock_quantity).toBe(5);
+    } finally { db.close(); }
+  });
+
+  it('rejects cross-business relationships and movements against foreign products', () => {
+    const db = openDatabase(':memory:');
+    try {
+      const now = '2026-01-01T00:00:00.000Z';
+      db.prepare('INSERT INTO businesses (id, name, created_at) VALUES (?, ?, ?)').run('biz-a', 'A', now);
+      db.prepare('INSERT INTO businesses (id, name, created_at) VALUES (?, ?, ?)').run('biz-b', 'B', now);
+      db.prepare("INSERT INTO users (id, email, password_hash, salt, role, created_at) VALUES ('u1', 'u@example.test', 'h', 's', 'admin', ?)").run(now);
+      db.prepare(`INSERT INTO products
+        (id, business_id, sku, name, price_minor, cost_minor, currency, created_at, updated_at)
+        VALUES ('prod-a', 'biz-a', 'SKU-A', 'P', 100, 50, 'USD', ?, ?)`).run(now, now);
+      db.prepare(`INSERT INTO products
+        (id, business_id, sku, name, price_minor, cost_minor, currency, created_at, updated_at)
+        VALUES ('prod-b', 'biz-b', 'SKU-B', 'P', 100, 50, 'USD', ?, ?)`).run(now, now);
+      expect(() => db.prepare(`INSERT INTO inventory_movements
+        (id, business_id, product_id, ledger_seq, movement_type, quantity_delta, quantity_before, quantity_after, reason, created_by, created_at)
+        VALUES ('m-cross', 'biz-a', 'prod-b', 1, 'in', 1, 0, 1, 'ok', 'u1', ?)`).run(now)).toThrow();
+      db.prepare(`INSERT INTO product_categories (id, business_id, name, created_at, updated_at)
+        VALUES ('cat-b', 'biz-b', 'Cat', ?, ?)`).run(now, now);
+      expect(() => db.prepare(`INSERT INTO products
+        (id, business_id, category_id, sku, name, price_minor, cost_minor, currency, created_at, updated_at)
+        VALUES ('prod-cross', 'biz-a', 'cat-b', 'SKU-C', 'P', 100, 50, 'USD', ?, ?)`).run(now, now)).toThrow();
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    } finally { db.close(); }
+  });
+
+  it('rolls back v4 -> v5 migration if legacy inventory chain is inconsistent', () => {
+    withTemporaryDatabase(path => {
+      // Build a genuine V4 database from the historical fixture.
+      const setup = new DatabaseSync(path);
+      setup.exec('PRAGMA foreign_keys = ON');
+      setup.exec(readFileSync('tests/fixtures/schema-v4.sql', 'utf8'));
+      const now = '2026-01-01T00:00:00.000Z';
+      setup.prepare('INSERT INTO businesses (id, name, created_at) VALUES (?, ?, ?)').run('biz', 'B', now);
+      setup.prepare("INSERT INTO users (id, email, password_hash, salt, role, created_at) VALUES ('u1', 'u@example.test', 'h', 's', 'admin', ?)").run(now);
+      setup.prepare(`INSERT INTO products
+        (id, business_id, sku, name, price_minor, cost_minor, currency, stock_quantity, created_at, updated_at)
+        VALUES ('prod', 'biz', 'SKU', 'P', 100, 50, 'USD', 3, ?, ?)`).run(now, now);
+      setup.prepare(`INSERT INTO inventory_movements
+        (id, business_id, product_id, movement_type, quantity_delta, quantity_before, quantity_after, reason, created_by, created_at)
+        VALUES ('m-ok', 'biz', 'prod', 'in', 5, 0, 5, 'ok', 'u1', ?)`).run(now);
+      setup.close();
+
+      expect(() => openDatabase(path)).toThrow(/pre-migration check failed/);
+      const check = new DatabaseSync(path);
+      try {
+        expect(check.prepare('PRAGMA user_version').get()?.user_version).toBe(4);
+        expect(check.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = 'inventory_movements_apply_stock'").get()).toBeUndefined();
+        expect(check.prepare("SELECT COUNT(*) AS n FROM inventory_movements WHERE id = 'm-ok'").get()?.n).toBe(1);
+      } finally { check.close(); }
+    });
+  });
+
+  it('migrates a genuine v4 database to v5 while preserving CRM and valid inventory records', () => {
+    withTemporaryDatabase(path => {
+      const setup = new DatabaseSync(path);
+      setup.exec('PRAGMA foreign_keys = ON');
+      setup.exec(readFileSync('tests/fixtures/schema-v4.sql', 'utf8'));
+      const now = '2026-01-01T00:00:00.000Z';
+      setup.prepare('INSERT INTO businesses (id, name, created_at) VALUES (?, ?, ?)').run('biz', 'B', now);
+      setup.prepare("INSERT INTO users (id, email, password_hash, salt, role, created_at) VALUES ('u1', 'u@example.test', 'h', 's', 'admin', ?)").run(now);
+      setup.prepare(`INSERT INTO customers (id, business_id, type, name, created_at) VALUES ('c1', 'biz', 'individual', 'Cust', ?)`).run(now);
+      setup.prepare(`INSERT INTO products
+        (id, business_id, sku, name, price_minor, cost_minor, currency, stock_quantity, created_at, updated_at)
+        VALUES ('prod', 'biz', 'SKU', 'P', 100, 50, 'USD', 5, ?, ?)`).run(now, now);
+      setup.prepare(`INSERT INTO inventory_movements
+        (id, business_id, product_id, movement_type, quantity_delta, quantity_before, quantity_after, reason, created_by, created_at)
+        VALUES ('m1', 'biz', 'prod', 'in', 5, 0, 5, 'ok', 'u1', ?)`).run(now);
+      setup.close();
+
+      const db = openDatabase(path);
+      try {
+        expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(5);
+        expect(db.prepare("SELECT name FROM customers WHERE id = 'c1'").get()?.name).toBe('Cust');
+        expect(db.prepare("SELECT stock_quantity FROM products WHERE id = 'prod'").get()?.stock_quantity).toBe(5);
+        expect(db.prepare("SELECT ledger_seq FROM inventory_movements WHERE id = 'm1'").get()?.ledger_seq).toBe(1);
+        expect(() => db.prepare("UPDATE products SET stock_quantity = 999 WHERE id = 'prod'").run()).toThrow();
+        expect(db.prepare('PRAGMA integrity_check').get()?.integrity_check).toBe('ok');
+        expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+      } finally { db.close(); }
+    });
+  });
+
+  it('supports long alternating movements with deltas near MAX_SAFE_INTEGER', () => {
+    const db = openDatabase(':memory:');
+    try {
+      const now = '2026-01-01T00:00:00.000Z';
+      const MAX = 9007199254740991;
+      db.prepare('INSERT INTO businesses (id, name, created_at) VALUES (?, ?, ?)').run('biz', 'B', now);
+      db.prepare("INSERT INTO users (id, email, password_hash, salt, role, created_at) VALUES ('u1', 'u@example.test', 'h', 's', 'admin', ?)").run(now);
+      db.prepare(`INSERT INTO products
+        (id, business_id, sku, name, price_minor, cost_minor, currency, created_at, updated_at)
+        VALUES ('prod', 'biz', 'SKU', 'P', 100, 50, 'USD', ?, ?)`).run(now, now);
+
+      const insert = db.prepare(`INSERT INTO inventory_movements
+        (id, business_id, product_id, ledger_seq, movement_type, quantity_delta, quantity_before, quantity_after, reason, created_by, created_at)
+        VALUES (?, 'biz', 'prod', ?, ?, ?, ?, ?, 'cycle', 'u1', ?)`);
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        for (let i = 0; i < 2200; i++) {
+          const seq = i + 1;
+          if (i % 2 === 0) {
+            // IN: 0 -> MAX
+            insert.run('m' + seq, seq, 'in', MAX, 0, MAX, now);
+          } else {
+            // OUT: MAX -> 0
+            insert.run('m' + seq, seq, 'out', -MAX, MAX, 0, now);
+          }
+        }
+        db.exec('COMMIT');
+      } catch (e) { db.exec('ROLLBACK'); throw e; }
+
+      // Final state after 2200 movements: stock = 0, ledger_seq = 2200.
+      expect(db.prepare("SELECT stock_quantity FROM products WHERE id = 'prod'").get()?.stock_quantity).toBe(0);
+      expect(db.prepare("SELECT MAX(ledger_seq) AS s FROM inventory_movements").get()?.s).toBe(2200);
+      expect(db.prepare("SELECT COUNT(*) AS n FROM inventory_movements").get()?.n).toBe(2200);
+
+      // Direct replay-to-MAX is rejected.
+      expect(() => db.prepare("UPDATE products SET stock_quantity = ? WHERE id = 'prod'").run(MAX)).toThrow();
+
+      // A sequence that skips existing positions is rejected.
+      expect(() => insert.run('m9999999999', MAX, 'in', 1, 0, 1, now)).toThrow();
+
+      expect(db.prepare('PRAGMA integrity_check').get()?.integrity_check).toBe('ok');
+    } finally { db.close(); }
+  });
+
+  it('serializes concurrent stock movements on the same product', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'sales-crm-concurrent-stock-'));
+    const path = join(directory, 'concurrent.sqlite');
+    try {
+      const setup = openDatabase(path);
+      const now = '2026-01-01T00:00:00.000Z';
+      setup.prepare('INSERT INTO businesses (id, name, created_at) VALUES (?, ?, ?)').run('biz', 'B', now);
+      setup.prepare("INSERT INTO users (id, email, password_hash, salt, role, created_at) VALUES ('u1', 'u@example.test', 'h', 's', 'admin', ?)").run(now);
+      setup.prepare(`INSERT INTO products
+        (id, business_id, sku, name, price_minor, cost_minor, currency, created_at, updated_at)
+        VALUES ('prod', 'biz', 'SKU', 'P', 100, 50, 'USD', ?, ?)`).run(now, now);
+      setup.close();
+
+      // Two concurrent child processes each try to insert one movement.
+      // Only one can win because both compute ledger_seq=1; the other must
+      // fail with a duplicate ledger_seq or conflicting sequence error.
+      const results = await Promise.all([1, 2].map(i => new Promise<string>((resolve, reject) => {
+        const script = `
+          import { openDatabase } from './src/server/database/index.ts';
+          const db = openDatabase(${JSON.stringify(path)});
+          db.exec('BEGIN IMMEDIATE');
+          try {
+            db.prepare(\`INSERT INTO inventory_movements
+              (id, business_id, product_id, ledger_seq, movement_type, quantity_delta, quantity_before, quantity_after, reason, created_by, created_at)
+              VALUES (?, 'biz', 'prod', 1, 'in', 5, 0, 5, 'ok', 'u1', ?)\`).run('c${i}', new Date().toISOString());
+            db.exec('COMMIT');
+            db.close();
+            console.log('WON');
+          } catch (e) {
+            try { db.exec('ROLLBACK'); } catch {}
+            db.close();
+            console.log('LOST:' + String(e.message).slice(0, 60));
+          }
+        `;
+        const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], { cwd: process.cwd(), stdio: 'pipe' });
+        let out = '';
+        let err = '';
+        child.stdout.on('data', c => { out += c.toString(); });
+        child.stderr.on('data', c => { err += c.toString(); });
+        child.on('error', reject);
+        child.on('close', code => {
+          if (code !== 0) return reject(new Error('child failed: ' + err));
+          resolve(out.trim());
+        });
+      })));
+
+      const won = results.filter(r => r === 'WON').length;
+      const lost = results.filter(r =>
+        r.startsWith('LOST:') &&
+        /ledger_seq|quantity_before/.test(r)
+      ).length;
+      expect(won).toBe(1);
+      expect(lost).toBe(1);
+
+      const check = openDatabase(path);
+      try {
+        expect(check.prepare("SELECT COUNT(*) AS n FROM inventory_movements").get()?.n).toBe(1);
+        expect(check.prepare("SELECT stock_quantity FROM products WHERE id = 'prod'").get()?.stock_quantity).toBe(5);
+      } finally { check.close(); }
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves v5 triggers and ledger across reopen', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'sales-crm-reopen-'));
+    const path = join(directory, 'reopen.sqlite');
+    try {
+      let db = openDatabase(path);
+      const now = '2026-01-01T00:00:00.000Z';
+      db.prepare('INSERT INTO businesses (id, name, created_at) VALUES (?, ?, ?)').run('biz', 'B', now);
+      db.prepare("INSERT INTO users (id, email, password_hash, salt, role, created_at) VALUES ('u1', 'u@example.test', 'h', 's', 'admin', ?)").run(now);
+      db.prepare(`INSERT INTO products
+        (id, business_id, sku, name, price_minor, cost_minor, currency, created_at, updated_at)
+        VALUES ('prod', 'biz', 'SKU', 'P', 100, 50, 'USD', ?, ?)`).run(now, now);
+      db.prepare(`INSERT INTO inventory_movements
+        (id, business_id, product_id, ledger_seq, movement_type, quantity_delta, quantity_before, quantity_after, reason, created_by, created_at)
+        VALUES ('m1', 'biz', 'prod', 1, 'in', 5, 0, 5, 'ok', 'u1', ?)`).run(now);
+      db.close();
+
+      db = openDatabase(path);
+      try {
+        expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(5);
+        expect(db.prepare("SELECT stock_quantity FROM products WHERE id = 'prod'").get()?.stock_quantity).toBe(5);
+        expect(db.prepare("SELECT ledger_seq FROM inventory_movements WHERE id = 'm1'").get()?.ledger_seq).toBe(1);
+        // Triggers still active after reopen.
+        expect(() => db.prepare("UPDATE products SET stock_quantity = 999 WHERE id = 'prod'").run()).toThrow();
+        expect(() => db.prepare("UPDATE inventory_movements SET reason = 'x' WHERE id = 'm1'").run()).toThrow();
+      } finally { db.close(); }
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects invalid sequences and rolls back multi-row movements atomically', () => {
+    const db = openDatabase(':memory:');
+    try {
+      const now = '2026-01-01T00:00:00.000Z';
+
+      db.prepare("INSERT INTO businesses (id, name, created_at) VALUES ('biz', 'B', ?)").run(now);
+
+      db.prepare("INSERT INTO users (id, email, password_hash, salt, role, created_at) VALUES ('u1', 'u@example.test', 'h', 's', 'admin', ?)").run(now);
+
+      db.prepare(`INSERT INTO products
+        (id, business_id, sku, name, currency, created_at, updated_at)
+        VALUES ('prod', 'biz', 'SKU', 'P', 'USD', ?, ?)`).run(now, now);
+
+      const insert = db.prepare(`INSERT OR IGNORE INTO inventory_movements
+        (id, business_id, product_id, ledger_seq, movement_type,
+         quantity_delta, quantity_before, quantity_after,
+         reason, created_by, created_at)
+        VALUES ('m1', 'biz', 'prod', ?, 'in', 5, 0, 5, 'ok', 'u1', ?)`);
+
+      for (const seq of [null, -1, 0, 1.5, 2, 9007199254740992]) {
+        expect(() => insert.run(seq, now)).toThrow();
+      }
+
+      expect(() => db.exec(`INSERT INTO inventory_movements
+        (id, business_id, product_id, ledger_seq, movement_type,
+         quantity_delta, quantity_before, quantity_after,
+         reason, created_by, created_at)
+        VALUES
+        ('a', 'biz', 'prod', 1, 'in', 5, 0, 5, 'ok', 'u1', '2026-01-02'),
+        ('b', 'biz', 'prod', 3, 'in', 2, 5, 7, 'ok', 'u1', '2026-01-01')
+      `)).toThrow();
+
+      expect(db.prepare('SELECT COUNT(*) AS n FROM inventory_movements').get()?.n).toBe(0);
+      expect(db.prepare("SELECT stock_quantity FROM products WHERE id = 'prod'").get()?.stock_quantity).toBe(0);
+
+      insert.run(1, now);
+
+      expect(() => db.exec("UPDATE products SET _rowid_ = 999 WHERE id = 'prod'")).toThrow();
+      expect(() => db.exec("UPDATE inventory_movements SET oid = 999 WHERE id = 'm1'")).toThrow();
+
+      expect(db.prepare("SELECT stock_quantity FROM products WHERE id = 'prod'").get()?.stock_quantity).toBe(5);
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
 });

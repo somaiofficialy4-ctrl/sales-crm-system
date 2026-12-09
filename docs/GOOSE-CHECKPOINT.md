@@ -353,3 +353,49 @@ Modified files:
 - Schema: v4
 - No commit, no tag, no deploy performed.
 - Inventory trigger protection is pending 04A-2.
+
+## Batch 04A-2 — Inventory triggers, atomic stock, ledger_seq, DB security
+
+Status: implementation + validation in local tree; no commit, no tag, no deploy.
+
+- `PRAGMA recursive_triggers = ON` on every openDatabase connection.
+- `inventory_movements` gains `ledger_seq INTEGER NOT NULL`, unique
+  per product, contiguous, bounded, rejected on exhaustion.
+- V4 → V5 migration backfills from V4 rowid order, chain-validates with
+  BigInt, aborts and rolls back on inconsistency. All inside
+  `BEGIN IMMEDIATE` after rechecking `user_version = 4`.
+- Full trigger set for stock integrity, ledger immutability, archive
+  protection, identity/business immutability, category guards, and
+  explicit conflict-resolution guards for products and categories.
+- `products_stock_requires_movement` compares `NEW.stock_quantity` to the
+  latest movement's `quantity_after` (no SUM, no TOTAL). The 0→5→0
+  replay-to-5 attack is rejected.
+- `tests/fixtures/schema-v4.sql` is the exact V1–V4 SQL extracted from
+  `git show b955b6b:src/server/database/index.ts`. V4→V5 tests read it.
+- Exact schema-version assertions updated to 5; unsupported range
+  widened to `[-1, 6]`.
+- V4 movement test replaced with V5 trigger test.
+- 8 new independent tests added (identity/replacement, conflict-resolution,
+  cross-business, V4→V5 rollback, V4→V5 preservation, MAX_SAFE alternation,
+  same-product concurrency, reopen persistence).
+- No API, frontend, dependency, or client changes.
+
+Modified files:
+- `src/server/database/index.ts`
+- `tests/integration/database.test.ts`
+- `tests/fixtures/schema-v4.sql`
+- `docs/BATCH-04.md`
+- `docs/BATCH-04A-RESULT.md`
+- `docs/GOOSE-CHECKPOINT.md`
+- `docs/ARCHITECTURE.md`
+
+### Batch 04A-2 — Final validation
+- Date: 2026-12-09T17:31:53Z
+- Typecheck: PASS
+- Lint: PASS
+- Automated tests: 165/165 PASS (failed=0, pending=0)
+- Build: PASS
+- Browser E2E: 82/82 PASS
+- No SKIP lines emitted
+- Schema: v5
+- No commit, no tag, no deploy performed.

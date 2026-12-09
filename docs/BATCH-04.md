@@ -28,7 +28,7 @@ Tables, columns, constraints, indexes only. No triggers.
   (trim nonempty), `created_by` FK to `users(id)`, `created_at`. No archive
   column.
 
-### 04A-2 — Inventory triggers, atomic stock updates, DB security (pending)
+### 04A-2 — Inventory triggers, atomic stock updates, DB security (COMPLETE in this batch)
 
 - `BEFORE INSERT ON inventory_movements`: duplicate-id rejection, product
   ownership/active validation, stale `quantity_before` rejection, safe-integer
@@ -58,3 +58,38 @@ dashboard; full security review and Phase 4 documentation.
 - No new dependencies.
 - No automatic commit or deployment.
 - No modification of the real application database during validation.
+
+### 04A-2 as-built
+
+- `PRAGMA recursive_triggers = ON` on every `openDatabase` connection.
+  Defense-in-depth: the nested `BEFORE UPDATE` also fires with
+  `recursive_triggers = OFF` on this node:sqlite build (verified by a
+  separate runtime probe).
+- `inventory_movements` gains `ledger_seq INTEGER NOT NULL`, unique per
+  `(business_id, product_id, ledger_seq)`, contiguous from 1, bounded by
+  `MAX_SAFE_INTEGER`, and rejected on exhaustion.
+- V4 → V5 migration uses existing V4 rowid order as the deterministic
+  backfill convention (documented as a migration convention, not
+  verified historical chronology), chain-validates every product's
+  movement history with BigInt, and aborts and rolls back on any
+  inconsistency without deleting, reordering, or repairing records. All
+  migration operations run inside `BEGIN IMMEDIATE` after rechecking
+  `user_version = 4`.
+- Trigger set installed (see `docs/BATCH-04A-RESULT.md` for the full list):
+  zero initial stock, active product in business, contiguous
+  `ledger_seq`, stale `quantity_before`, insufficient stock, duplicate
+  movement id, AFTER INSERT atomic stock update with postcondition,
+  BEFORE UPDATE stock invariant against the latest movement's
+  `quantity_after` (no SUM, no TOTAL), ledger immutability, archive
+  protection, identity/business immutability, category guards, and
+  explicit `BEFORE INSERT` / `BEFORE UPDATE` conflict guards for
+  products and categories.
+- API contract for 04C: server-side must allocate `ledger_seq` within
+  the same transaction as the movement insert; client-supplied
+  `ledger_seq` must be ignored. Not implemented in this batch.
+- `tests/fixtures/schema-v4.sql` is the exact V1–V4 SQL extracted from
+  `git show b955b6b:src/server/database/index.ts`. The V4→V5 migration
+  tests read it and verify `user_version = 4`, no V5 triggers, and
+  every CRM and inventory record preserved across the migration.
+- Exact schema-version assertions updated from 4 to 5; unsupported range
+  widened to `[-1, 6]`. Genuine V3→V4 test still asserts 4 (historical).

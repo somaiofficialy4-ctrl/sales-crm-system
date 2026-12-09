@@ -147,6 +147,34 @@ string. SQL `SUM()` is not used.
 Until 04A-2 lands, this document does not claim that inventory stock/ledger
 integrity is enforced by the database.
 
+## Phase 4 additions (Batch 04A-2 — inventory triggers and ledger_seq)
+
+### Schema v5
+
+- `PRAGMA recursive_triggers = ON` on every `openDatabase` connection
+  (defense-in-depth; probe confirmed the nested trigger works with the
+  pragma OFF and ON on this node:sqlite build).
+- `inventory_movements.ledger_seq INTEGER NOT NULL`, unique per
+  `(business_id, product_id, ledger_seq)`, contiguous from 1, bounded
+  by `MAX_SAFE_INTEGER`, rejected on exhaustion.
+- V4 → V5 migration backfills from existing V4 rowid order, validates
+  the whole movement chain with BigInt, and aborts and rolls back on any
+  inconsistency. All operations inside `BEGIN IMMEDIATE` after rechecking
+  `user_version = 4`. Never deletes, reorders, or repairs records.
+- Trigger set enforcing: zero initial stock, active product in business,
+  contiguous `ledger_seq`, stale `quantity_before` rejection, insufficient
+  stock rejection, duplicate id rejection, AFTER INSERT atomic stock
+  update with postcondition, BEFORE UPDATE stock invariant against the
+  latest movement's `quantity_after` (no SUM, no TOTAL), ledger
+  immutability, archive protection, identity/business immutability,
+  category guards, and explicit conflict-resolution guards for products
+  and categories.
+- `0 → 5 → 0` replay-to-5 is rejected because the latest movement's
+  `quantity_after` is 0.
+- **API contract for 04C**: server-side must allocate `ledger_seq` inside
+  the same transaction as the movement insert; client-supplied
+  `ledger_seq` must be ignored. Not implemented in this batch.
+
 ## Design
 
 Professional white and blue interface.
