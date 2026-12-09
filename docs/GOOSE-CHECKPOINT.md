@@ -317,3 +317,39 @@ Regression tests added:
 - dashboard.test.ts: MAX_SAFE exact non-overflow; beyond-MAX legacy row
   overflow=true with exact total_major.
 - browser-smoke.mjs: Sales role cannot archive deals (real, no SKIP).
+
+## Batch 04A-1 — Schema migration V3 -> V4 (tables and constraints)
+
+Status: implementation + validation in local tree; no commit, no tag, no deploy.
+
+- Added `product_categories`, `products`, `inventory_movements` in a
+  forward-only, transactional v3→v4 migration.
+- Version guard widened to allow `version === 4`.
+- Exact schema-version assertions in `tests/integration/database.test.ts`
+  updated from 3 to 4; unsupported-version range widened to `[-1, 5]`.
+- 4 new regression tests: products/categories schema, movements row
+  constraints, genuine v3→v4 migration with CRM record preservation,
+  v3→v4 rollback.
+- **No triggers** — inventory trigger protection deferred to 04A-2.
+- No API, frontend, dependency, or client changes.
+- Recorded the phase 4 roadmap in `docs/BATCH-04.md`.
+
+Modified files:
+- `src/server/database/index.ts`
+- `tests/integration/database.test.ts`
+- `docs/BATCH-04.md`
+- `docs/BATCH-04A-RESULT.md`
+- `docs/GOOSE-CHECKPOINT.md`
+- `docs/ARCHITECTURE.md`
+
+### Batch 04A-1 — Final validation
+- Date: 2026-12-09T16:43:29Z
+- Typecheck: PASS
+- Lint: PASS
+- Automated tests: 156/156 PASS (failed=0, pending=0)
+- Build: PASS
+- Browser E2E: 82/82 PASS
+- No SKIP lines emitted
+- Schema: v4
+- No commit, no tag, no deploy performed.
+- Inventory trigger protection is pending 04A-2.

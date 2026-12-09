@@ -124,6 +124,29 @@ with `BigInt`, summing per currency. Per-currency totals <=
 `overflow: true`, `total_minor: null`, and an exact `total_major` decimal
 string. SQL `SUM()` is not used.
 
+## Phase 4 additions (as-built so far)
+
+### Schema v4 (Batch 04A-1) — tables and constraints only
+
+- `product_categories`, `products`, `inventory_movements` with the columns
+  and constraints listed in `docs/BATCH-04A-RESULT.md`. Safe-integer money
+  and quantity bounds; direction rules on `quantity_delta`;
+  `CHECK (quantity_after = quantity_before + quantity_delta)`;
+  case-insensitive SKU/name uniqueness per business; composite business-scoped
+  FKs; `created_by` FK with `ON DELETE RESTRICT`; no archive column on
+  `inventory_movements`.
+
+### Pending in 04A-2
+
+- Inventory triggers: duplicate-id, stale-balance, direction, insufficient-
+  stock and safe-integer enforcement at insert; atomic stock update from
+  the ledger via `AFTER INSERT`; `BEFORE UPDATE OF stock_quantity` invariant
+  against `SUM(quantity_delta)`; immutability and conflict-resolution
+  rejection; initial `stock_quantity = 0` enforcement.
+
+Until 04A-2 lands, this document does not claim that inventory stock/ledger
+integrity is enforced by the database.
+
 ## Design
 
 Professional white and blue interface.

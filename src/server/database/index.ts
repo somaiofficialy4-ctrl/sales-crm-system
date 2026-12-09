@@ -39,7 +39,7 @@ export function openDatabase(path: string) {
     if (path !== ':memory:') enableWal(db);
     let version = Number(db.prepare('PRAGMA user_version').get()?.user_version);
 
-    if (version < 0 || version > 3) {
+    if (version < 0 || version > 4) {
       throw new Error('Unsupported database version');
     }
 
@@ -485,6 +485,143 @@ export function openDatabase(path: string) {
               END;
 
             PRAGMA user_version = 3;
+          `);
+        }
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    }
+
+    version = Number(db.prepare('PRAGMA user_version').get()?.user_version);
+
+    // Migration from version 3 to 4: products, categories, inventory ledger.
+    // Scope of 04A-1: tables, columns, constraints, indexes only. Inventory
+    // trigger protection (atomic stock updates, immutable ledger
+    // enforcement, replay rejection and direct-manipulation rejection) is
+    // implemented in 04A-2.
+    if (version === 3) {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        version = Number(db.prepare('PRAGMA user_version').get()?.user_version);
+        if (version === 3) {
+          db.exec(`
+            CREATE TABLE product_categories (
+              id TEXT PRIMARY KEY NOT NULL,
+              business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE RESTRICT,
+              name TEXT NOT NULL CHECK (name = trim(name) AND length(name) > 0 AND length(name) <= 255),
+              description TEXT,
+              archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              UNIQUE (id, business_id)
+            );
+            CREATE UNIQUE INDEX product_categories_business_name_idx
+              ON product_categories(business_id, name COLLATE NOCASE);
+            CREATE INDEX product_categories_business_archive_idx
+              ON product_categories(business_id, archived);
+            CREATE INDEX product_categories_archived_idx
+              ON product_categories(archived);
+
+            CREATE TABLE products (
+              id TEXT PRIMARY KEY NOT NULL,
+              business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE RESTRICT,
+              category_id TEXT,
+              sku TEXT NOT NULL CHECK (sku = trim(sku) AND length(sku) > 0 AND length(sku) <= 100),
+              name TEXT NOT NULL CHECK (name = trim(name) AND length(name) > 0 AND length(name) <= 255),
+              description TEXT,
+              unit TEXT NOT NULL DEFAULT 'piece'
+                CHECK (unit = trim(unit) AND length(unit) > 0 AND length(unit) <= 50),
+              price_minor INTEGER NOT NULL DEFAULT 0
+                CHECK (
+                  price_minor >= 0
+                  AND price_minor <= 9007199254740991
+                  AND typeof(price_minor) = 'integer'
+                ),
+              cost_minor INTEGER NOT NULL DEFAULT 0
+                CHECK (
+                  cost_minor >= 0
+                  AND cost_minor <= 9007199254740991
+                  AND typeof(cost_minor) = 'integer'
+                ),
+              currency TEXT NOT NULL CHECK (currency GLOB '[A-Z][A-Z][A-Z]'),
+              stock_quantity INTEGER NOT NULL DEFAULT 0
+                CHECK (
+                  stock_quantity >= 0
+                  AND stock_quantity <= 9007199254740991
+                  AND typeof(stock_quantity) = 'integer'
+                ),
+              low_stock_threshold INTEGER NOT NULL DEFAULT 0
+                CHECK (
+                  low_stock_threshold >= 0
+                  AND low_stock_threshold <= 9007199254740991
+                  AND typeof(low_stock_threshold) = 'integer'
+                ),
+              archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              UNIQUE (id, business_id),
+              FOREIGN KEY (category_id, business_id)
+                REFERENCES product_categories(id, business_id) ON DELETE RESTRICT
+            );
+            CREATE UNIQUE INDEX products_business_sku_idx
+              ON products(business_id, sku COLLATE NOCASE);
+            CREATE INDEX products_business_archive_idx
+              ON products(business_id, archived);
+            CREATE INDEX products_low_stock_idx
+              ON products(business_id, stock_quantity)
+              WHERE archived = 0
+                AND stock_quantity <= low_stock_threshold;
+            CREATE INDEX products_category_idx ON products(category_id);
+            CREATE INDEX products_archived_idx ON products(archived);
+
+            CREATE TABLE inventory_movements (
+              id TEXT PRIMARY KEY NOT NULL,
+              business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE RESTRICT,
+              product_id TEXT NOT NULL,
+              movement_type TEXT NOT NULL CHECK (
+                movement_type IN ('in', 'out', 'adjustment')
+              ),
+              quantity_delta INTEGER NOT NULL CHECK (
+                typeof(quantity_delta) = 'integer'
+                AND quantity_delta <> 0
+                AND quantity_delta >= -9007199254740991
+                AND quantity_delta <= 9007199254740991
+                AND (
+                  (movement_type = 'in' AND quantity_delta > 0)
+                  OR (movement_type = 'out' AND quantity_delta < 0)
+                  OR (movement_type = 'adjustment' AND quantity_delta <> 0)
+                )
+              ),
+              quantity_before INTEGER NOT NULL CHECK (
+                typeof(quantity_before) = 'integer'
+                AND quantity_before >= 0
+                AND quantity_before <= 9007199254740991
+              ),
+              quantity_after INTEGER NOT NULL CHECK (
+                typeof(quantity_after) = 'integer'
+                AND quantity_after >= 0
+                AND quantity_after <= 9007199254740991
+              ),
+              reason TEXT NOT NULL CHECK (reason = trim(reason) AND length(reason) > 0),
+              created_by TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+              created_at TEXT NOT NULL,
+              UNIQUE (id, business_id),
+              FOREIGN KEY (product_id, business_id)
+                REFERENCES products(id, business_id) ON DELETE RESTRICT,
+              CHECK (quantity_after = quantity_before + quantity_delta)
+            );
+            CREATE INDEX inventory_movements_business_idx
+              ON inventory_movements(business_id);
+            CREATE INDEX inventory_movements_product_history_idx
+              ON inventory_movements(business_id, product_id, created_at, id);
+            CREATE INDEX inventory_movements_creator_idx
+              ON inventory_movements(created_by);
+            CREATE INDEX inventory_movements_created_at_idx
+              ON inventory_movements(created_at);
+
+            PRAGMA user_version = 4;
           `);
         }
         db.exec('COMMIT');

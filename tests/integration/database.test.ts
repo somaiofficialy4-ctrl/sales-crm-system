@@ -113,7 +113,7 @@ CREATE TABLE businesses (
       const db = openDatabase(path);
       try {
         const version = db.prepare('PRAGMA user_version').get();
-        expect(version?.user_version).toBe(3);
+        expect(version?.user_version).toBe(4);
         expect(db.prepare('PRAGMA journal_mode').get()?.journal_mode).toBe('wal');
 
         const tables = db.prepare(
@@ -155,7 +155,7 @@ CREATE TABLE businesses (
       legacy.close();
       const db = openDatabase(path);
       try {
-        expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(3);
+        expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(4);
         expect(db.prepare('SELECT id, email FROM users').get()).toMatchObject({ id: 'synthetic-user', email: 'migration@example.test' });
         expect(db.prepare('SELECT token_hash, user_id FROM sessions').get()).toMatchObject({ token_hash: 'synthetic-session-hash', user_id: 'synthetic-user' });
         expect(db.prepare('SELECT event FROM audit_logs').get()?.event).toBe('synthetic_event');
@@ -232,7 +232,7 @@ CREATE TABLE businesses (
       db.close();
       const migrated = openDatabase(path);
       try {
-        expect(migrated.prepare('PRAGMA user_version').get()?.user_version).toBe(3);
+        expect(migrated.prepare('PRAGMA user_version').get()?.user_version).toBe(4);
         expect(migrated.prepare('SELECT name FROM businesses WHERE id = ?').get('legacy-business')?.name).toBe('Synthetic Legacy');
         expect(migrated.prepare('SELECT name FROM customers WHERE id = ?').get('legacy-customer')?.name).toBe('Legacy Customer');
         expect(migrated.prepare('PRAGMA integrity_check').get()?.integrity_check).toBe('ok');
@@ -413,7 +413,7 @@ CREATE TABLE businesses (
             child.stderr.on('data', chunk => { errorOutput += chunk.toString(); });
             child.once('error', reject);
             child.once('close', code => {
-              if (code !== 0 || output.trim() !== '3') {
+              if (code !== 0 || output.trim() !== '4') {
                 reject(new Error(`Concurrent migration failed: code=${code}, output=${output}, stderr=${errorOutput}`));
                 return;
               }
@@ -450,7 +450,7 @@ CREATE TABLE businesses (
       }
     });
 
-    for (const version of [-1, 4]) {
+    for (const version of [-1, 5]) {
       withTemporaryDatabase(path => {
         const db = new DatabaseSync(path);
         db.exec(`PRAGMA user_version = ${version}`);
@@ -556,5 +556,979 @@ CREATE TABLE businesses (
       db.close();
       rmSync(directory, { recursive: true, force: true });
     }
+  });
+
+  it('creates v4 tables and enforces product/category constraints', () => {
+    const db = openDatabase(':memory:');
+    try {
+      const now = '2026-01-01T00:00:00.000Z';
+      db.prepare('INSERT INTO businesses (id, name, created_at) VALUES (?, ?, ?)').run('biz-a', 'A', now);
+      db.prepare('INSERT INTO businesses (id, name, created_at) VALUES (?, ?, ?)').run('biz-b', 'B', now);
+
+      expect(() => db.prepare(`INSERT INTO product_categories
+        (id, business_id, name, created_at, updated_at)
+        VALUES ('c0', 'biz-a', '   ', ?, ?)`).run(now, now)).toThrow();
+      expect(() => db.prepare(`INSERT INTO product_categories
+        (id, business_id, name, created_at, updated_at)
+        VALUES ('c1', 'biz-a', ?, ?, ?)`).run('x'.repeat(256), now, now)).toThrow();
+
+      db.prepare(`INSERT INTO product_categories
+        (id, business_id, name, description, created_at, updated_at)
+        VALUES ('cat-a', 'biz-a', 'Hardware', 'Hand tools', ?, ?)`).run(now, now);
+
+      expect(() => db.prepare(`INSERT INTO product_categories
+        (id, business_id, name, created_at, updated_at)
+        VALUES ('cat-a2', 'biz-a', 'hardware', ?, ?)`).run(now, now)).toThrow();
+      db.prepare(`INSERT INTO product_categories
+        (id, business_id, name, created_at, updated_at)
+        VALUES ('cat-b', 'biz-b', 'hardware', ?, ?)`).run(now, now);
+
+      db.prepare(`INSERT INTO products
+        (id, business_id, category_id, sku, name, price_minor, cost_minor, currency, created_at, updated_at)
+        VALUES ('prod-a', 'biz-a', 'cat-a', 'SKU-1', 'Widget', 500, 200, 'USD', ?, ?)`).run(now, now);
+      const row = db.prepare("SELECT sku, name, unit, price_minor, cost_minor, stock_quantity, low_stock_threshold, archived FROM products WHERE id = 'prod-a'").get();
+      expect(row).toMatchObject({
+        sku: 'SKU-1', name: 'Widget', unit: 'piece',
+        price_minor: 500, cost_minor: 200, stock_quantity: 0,
+        low_stock_threshold: 0, archived: 0
+      });
+
+      db.prepare(`INSERT INTO products
+        (id, business_id, sku, name, currency, created_at, updated_at)
+        VALUES ('prod-default', 'biz-a', 'SKU-2', 'Default', 'USD', ?, ?)`).run(now, now);
+      const dflt = db.prepare("SELECT price_minor, cost_minor FROM products WHERE id = 'prod-default'").get();
+      expect(dflt).toMatchObject({ price_minor: 0, cost_minor: 0 });
+
+      expect(() => db.prepare(`INSERT INTO products
+        (id, business_id, sku, name, price_minor, cost_minor, currency, created_at, updated_at)
+        VALUES ('p-sku-long', 'biz-a', ?, 'X', 0, 0, 'USD', ?, ?)`).run('s'.repeat(101), now, now)).toThrow();
+      expect(() => db.prepare(`INSERT INTO products
+        (id, business_id, sku, name, price_minor, cost_minor, currency, created_at, updated_at)
+        VALUES ('p-name-long', 'biz-a', 'SKU-3', ?, 0, 0, 'USD', ?, ?)`).run('n'.repeat(256), now, now)).toThrow();
+      expect(() => db.prepare(`INSERT INTO products
+        (id, business_id, sku, name, unit, price_minor, cost_minor, currency, created_at, updated_at)
+        VALUES ('p-unit-long', 'biz-a', 'SKU-4', 'N', ?, 0, 0, 'USD', ?, ?)`).run('u'.repeat(51), now, now)).toThrow();
+      expect(() => db.prepare(`INSERT INTO products
+        (id, business_id, sku, name, price_minor, cost_minor, currency, created_at, updated_at)
+        VALUES ('p-cur', 'biz-a', 'SKU-5', 'N', 0, 0, 'usd', ?, ?)`).run(now, now)).toThrow();
+      expect(() => db.prepare(`INSERT INTO products
+        (id, business_id, sku, name, price_minor, cost_minor, currency, created_at, updated_at)
+        VALUES ('p-neg-price', 'biz-a', 'SKU-6', 'N', -1, 0, 'USD', ?, ?)`).run(now, now)).toThrow();
+      expect(() => db.prepare(`INSERT INTO products
+        (id, business_id, sku, name, price_minor, cost_minor, currency, created_at, updated_at)
+        VALUES ('p-neg-cost', 'biz-a', 'SKU-7', 'N', 0, -1, 'USD', ?, ?)`).run(now, now)).toThrow();
+      expect(() => db.prepare(`INSERT INTO products
+        (id, business_id, sku, name, price_minor, cost_minor, currency, created_at, updated_at)
+        VALUES ('p-overflow', 'biz-a', 'SKU-8', 'N', 9007199254740992, 0, 'USD', ?, ?)`).run(now, now)).toThrow();
+      expect(() => db.prepare(`INSERT INTO products
+        (id, business_id, category_id, sku, name, price_minor, cost_minor, currency, created_at, updated_at)
+        VALUES ('p-cross', 'biz-b', 'cat-a', 'SKU-9', 'N', 0, 0, 'USD', ?, ?)`).run(now, now)).toThrow();
+
+      expect(() => db.prepare(`INSERT INTO products
+        (id, business_id, sku, name, price_minor, cost_minor, currency, created_at, updated_at)
+        VALUES ('p-dup-sku', 'biz-a', 'sku-1', 'Dup', 0, 0, 'USD', ?, ?)`).run(now, now)).toThrow();
+
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+      expect(db.prepare('PRAGMA integrity_check').get()?.integrity_check).toBe('ok');
+    } finally { db.close(); }
+  });
+
+  it('enforces inventory movement row constraints (no triggers yet)', () => {
+    const db = openDatabase(':memory:');
+    try {
+      const now = '2026-01-01T00:00:00.000Z';
+      db.prepare('INSERT INTO businesses (id, name, created_at) VALUES (?, ?, ?)').run('biz', 'B', now);
+      db.prepare("INSERT INTO users (id, email, password_hash, salt, role, created_at) VALUES ('u1', 'u@example.test', 'h', 's', 'admin', ?)").run(now);
+      db.prepare(`INSERT INTO products
+        (id, business_id, sku, name, price_minor, cost_minor, currency, created_at, updated_at)
+        VALUES ('prod', 'biz', 'SKU', 'Prod', 100, 50, 'USD', ?, ?)`).run(now, now);
+
+      const ins = (id: string, type: string, delta: number, before: number, after: number, reason = 'ok', createdBy = 'u1') =>
+        db.prepare(`INSERT INTO inventory_movements
+          (id, business_id, product_id, movement_type, quantity_delta, quantity_before, quantity_after, reason, created_by, created_at)
+          VALUES (?, 'biz', 'prod', ?, ?, ?, ?, ?, ?, ?)`)
+          .run(id, type, delta, before, after, reason, createdBy, now);
+
+      ins('m-in', 'in', 5, 0, 5);
+      ins('m-out', 'out', -2, 5, 3);
+      ins('m-adj', 'adjustment', -1, 3, 2);
+
+      expect(() => ins('m-bad-in', 'in', -1, 2, 1)).toThrow();
+      expect(() => ins('m-bad-out', 'out', 1, 2, 3)).toThrow();
+      expect(() => ins('m-bad-adj', 'adjustment', 0, 2, 2)).toThrow();
+      expect(() => ins('m-bad-type', 'sideways', 1, 2, 3)).toThrow();
+      expect(() => ins('m-bad-arith', 'in', 3, 2, 6)).toThrow();
+      expect(() => ins('m-neg-before', 'in', 3, -1, 2)).toThrow();
+      expect(() => ins('m-neg-after', 'out', -3, 2, -1)).toThrow();
+      expect(() => ins('m-empty-reason', 'in', 1, 2, 3, '   ')).toThrow();
+      expect(() => ins('m-bad-user', 'in', 1, 2, 3, 'ok', 'missing-user')).toThrow();
+      expect(() => ins('m-delta-over', 'in', 9007199254740992, 0, 9007199254740992)).toThrow();
+
+      const cols = db.prepare("PRAGMA table_info(inventory_movements)").all().map(c => c.name);
+      expect(cols).not.toContain('archived');
+
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+      expect(db.prepare('PRAGMA integrity_check').get()?.integrity_check).toBe('ok');
+    } finally { db.close(); }
+  });
+
+  it('migrates a genuine v3 database to v4 while preserving CRM records', () => {
+    withTemporaryDatabase(path => {
+      const v3 = new DatabaseSync(path);
+      v3.exec('PRAGMA foreign_keys = ON');
+      v3.exec(`
+
+            CREATE TABLE users (
+              id TEXT PRIMARY KEY,
+              email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+              password_hash TEXT NOT NULL,
+              salt TEXT NOT NULL,
+              role TEXT NOT NULL CHECK (
+                role IN ('admin', 'manager', 'sales')
+              ),
+              created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE sessions (
+              token_hash TEXT PRIMARY KEY,
+              user_id TEXT NOT NULL REFERENCES users(id)
+                ON DELETE CASCADE,
+              csrf_token TEXT NOT NULL,
+              expires_at INTEGER NOT NULL
+            );
+
+            CREATE INDEX sessions_user_idx
+              ON sessions(user_id);
+
+            CREATE INDEX sessions_expiry_idx
+              ON sessions(expires_at);
+
+            CREATE TABLE audit_logs (
+              id INTEGER PRIMARY KEY,
+              user_id TEXT REFERENCES users(id),
+              event TEXT NOT NULL,
+              created_at TEXT NOT NULL
+            );
+
+            PRAGMA user_version = 1;
+
+
+            CREATE TABLE businesses (
+              id TEXT PRIMARY KEY,
+              name TEXT NOT NULL,
+              email TEXT,
+              phone TEXT,
+              address TEXT,
+              currency TEXT,
+              created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE settings (
+              business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+              key TEXT NOT NULL,
+              value TEXT NOT NULL,
+              PRIMARY KEY (business_id, key)
+            );
+
+            CREATE TABLE customers (
+              id TEXT PRIMARY KEY,
+              business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+              type TEXT NOT NULL CHECK (type IN ('individual','company')),
+              name TEXT NOT NULL,
+              email TEXT,
+              phone TEXT,
+              address TEXT,
+              archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
+              created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX customers_business_idx ON customers(business_id);
+            CREATE INDEX customers_archived_idx ON customers(archived);
+
+            CREATE TABLE contacts (
+              id TEXT PRIMARY KEY,
+              customer_id TEXT NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+              name TEXT NOT NULL,
+              email TEXT,
+              phone TEXT,
+              position TEXT,
+              archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
+              created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX contacts_customer_idx ON contacts(customer_id);
+            CREATE INDEX contacts_archived_idx ON contacts(archived);
+
+            PRAGMA user_version = 2;
+
+
+            CREATE UNIQUE INDEX customers_id_business_idx ON customers(id, business_id);
+            CREATE TABLE leads (
+              id TEXT PRIMARY KEY,
+              business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+              customer_id TEXT,
+              assigned_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+              title TEXT NOT NULL CHECK (length(trim(title)) > 0),
+              status TEXT NOT NULL DEFAULT 'new'
+                CHECK (status IN ('new', 'contacted', 'qualified', 'converted', 'lost')),
+              archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              FOREIGN KEY (customer_id, business_id)
+                REFERENCES customers(id, business_id) ON DELETE RESTRICT
+            );
+            CREATE UNIQUE INDEX leads_id_business_idx ON leads(id, business_id);
+            CREATE INDEX leads_business_idx ON leads(business_id);
+            CREATE INDEX leads_customer_idx ON leads(customer_id);
+            CREATE INDEX leads_assigned_user_idx ON leads(assigned_user_id);
+            CREATE INDEX leads_status_idx ON leads(status);
+            CREATE INDEX leads_archived_idx ON leads(archived);
+
+            CREATE TABLE deals (
+              id TEXT PRIMARY KEY,
+              business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+              customer_id TEXT,
+              lead_id TEXT,
+              assigned_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+              title TEXT NOT NULL CHECK (length(trim(title)) > 0),
+              amount_minor INTEGER NOT NULL CHECK (
+                amount_minor >= 0 AND typeof(amount_minor) = 'integer'
+              ),
+              currency TEXT NOT NULL CHECK (currency GLOB '[A-Z][A-Z][A-Z]'),
+              status TEXT NOT NULL DEFAULT 'open'
+                CHECK (status IN ('open', 'won', 'lost')),
+              archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              UNIQUE (id, business_id),
+              FOREIGN KEY (customer_id, business_id)
+                REFERENCES customers(id, business_id) ON DELETE RESTRICT,
+              FOREIGN KEY (lead_id, business_id)
+                REFERENCES leads(id, business_id) ON DELETE RESTRICT
+            );
+            CREATE INDEX deals_business_idx ON deals(business_id);
+            CREATE INDEX deals_customer_idx ON deals(customer_id);
+            CREATE INDEX deals_lead_idx ON deals(lead_id);
+            CREATE INDEX deals_assigned_user_idx ON deals(assigned_user_id);
+            CREATE INDEX deals_status_idx ON deals(status);
+            CREATE INDEX deals_archived_idx ON deals(archived);
+
+            CREATE TABLE activities (
+              id TEXT PRIMARY KEY,
+              business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+              customer_id TEXT,
+              lead_id TEXT,
+              deal_id TEXT,
+              assigned_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+              type TEXT NOT NULL CHECK (type IN ('call', 'email', 'meeting', 'task', 'note')),
+              status TEXT NOT NULL DEFAULT 'planned'
+                CHECK (status IN ('planned', 'completed', 'cancelled')),
+              title TEXT NOT NULL CHECK (length(trim(title)) > 0),
+              due_at TEXT,
+              completed_at TEXT,
+              archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              FOREIGN KEY (customer_id, business_id)
+                REFERENCES customers(id, business_id) ON DELETE RESTRICT,
+              FOREIGN KEY (lead_id, business_id)
+                REFERENCES leads(id, business_id) ON DELETE RESTRICT,
+              FOREIGN KEY (deal_id, business_id)
+                REFERENCES deals(id, business_id) ON DELETE RESTRICT,
+              UNIQUE (id, business_id),
+              CHECK (customer_id IS NOT NULL OR lead_id IS NOT NULL OR deal_id IS NOT NULL)
+            );
+            CREATE INDEX activities_business_idx ON activities(business_id);
+            CREATE INDEX activities_customer_idx ON activities(customer_id);
+            CREATE INDEX activities_lead_idx ON activities(lead_id);
+            CREATE INDEX activities_deal_idx ON activities(deal_id);
+            CREATE INDEX activities_assigned_user_idx ON activities(assigned_user_id);
+            CREATE INDEX activities_status_idx ON activities(status);
+            CREATE INDEX activities_due_idx ON activities(due_at);
+            CREATE INDEX activities_archived_idx ON activities(archived);
+
+            CREATE TRIGGER leads_archive_read_only
+              BEFORE UPDATE ON leads
+              WHEN OLD.archived = 1
+              BEGIN
+                SELECT RAISE(ABORT, 'Archived leads are read-only');
+              END;
+
+            CREATE TRIGGER deals_archive_read_only
+              BEFORE UPDATE ON deals
+              WHEN OLD.archived = 1
+              BEGIN
+                SELECT RAISE(ABORT, 'Archived deals are read-only');
+              END;
+
+            CREATE TRIGGER activities_archive_read_only
+              BEFORE UPDATE ON activities
+              WHEN OLD.archived = 1
+              BEGIN
+                SELECT RAISE(ABORT, 'Archived activities are read-only');
+              END;
+
+            CREATE TRIGGER leads_prevent_hard_delete
+              BEFORE DELETE ON leads
+              BEGIN
+                SELECT RAISE(ABORT, 'Permanent deletion of leads is prohibited');
+              END;
+
+            CREATE TRIGGER deals_prevent_hard_delete
+              BEFORE DELETE ON deals
+              BEGIN
+                SELECT RAISE(ABORT, 'Permanent deletion of deals is prohibited');
+              END;
+
+            CREATE TRIGGER activities_prevent_hard_delete
+              BEFORE DELETE ON activities
+              BEGIN
+                SELECT RAISE(ABORT, 'Permanent deletion of activities is prohibited');
+              END;
+
+
+            CREATE TRIGGER leads_customer_active_insert
+              BEFORE INSERT ON leads
+              WHEN NEW.customer_id IS NOT NULL
+                AND EXISTS (
+                  SELECT 1 FROM customers
+                  WHERE id = NEW.customer_id
+                    AND business_id = NEW.business_id
+                    AND archived = 1
+                )
+              BEGIN
+                SELECT RAISE(ABORT, 'Cannot link archived customer');
+              END;
+
+
+            CREATE TRIGGER leads_customer_active_update
+              BEFORE UPDATE OF customer_id, business_id ON leads
+              WHEN NEW.customer_id IS NOT NULL
+                AND (
+                  NEW.customer_id IS NOT OLD.customer_id
+                  OR NEW.business_id IS NOT OLD.business_id
+                )
+                AND EXISTS (
+                  SELECT 1 FROM customers
+                  WHERE id = NEW.customer_id
+                    AND business_id = NEW.business_id
+                    AND archived = 1
+                )
+              BEGIN
+                SELECT RAISE(ABORT, 'Cannot link archived customer');
+              END;
+
+
+            CREATE TRIGGER deals_customer_active_insert
+              BEFORE INSERT ON deals
+              WHEN NEW.customer_id IS NOT NULL
+                AND EXISTS (
+                  SELECT 1 FROM customers
+                  WHERE id = NEW.customer_id
+                    AND business_id = NEW.business_id
+                    AND archived = 1
+                )
+              BEGIN
+                SELECT RAISE(ABORT, 'Cannot link archived customer');
+              END;
+
+
+            CREATE TRIGGER deals_customer_active_update
+              BEFORE UPDATE OF customer_id, business_id ON deals
+              WHEN NEW.customer_id IS NOT NULL
+                AND (
+                  NEW.customer_id IS NOT OLD.customer_id
+                  OR NEW.business_id IS NOT OLD.business_id
+                )
+                AND EXISTS (
+                  SELECT 1 FROM customers
+                  WHERE id = NEW.customer_id
+                    AND business_id = NEW.business_id
+                    AND archived = 1
+                )
+              BEGIN
+                SELECT RAISE(ABORT, 'Cannot link archived customer');
+              END;
+
+
+            CREATE TRIGGER deals_lead_active_insert
+              BEFORE INSERT ON deals
+              WHEN NEW.lead_id IS NOT NULL
+                AND EXISTS (
+                  SELECT 1 FROM leads
+                  WHERE id = NEW.lead_id
+                    AND business_id = NEW.business_id
+                    AND archived = 1
+                )
+              BEGIN
+                SELECT RAISE(ABORT, 'Cannot link archived lead');
+              END;
+
+
+            CREATE TRIGGER deals_lead_active_update
+              BEFORE UPDATE OF lead_id, business_id ON deals
+              WHEN NEW.lead_id IS NOT NULL
+                AND (
+                  NEW.lead_id IS NOT OLD.lead_id
+                  OR NEW.business_id IS NOT OLD.business_id
+                )
+                AND EXISTS (
+                  SELECT 1 FROM leads
+                  WHERE id = NEW.lead_id
+                    AND business_id = NEW.business_id
+                    AND archived = 1
+                )
+              BEGIN
+                SELECT RAISE(ABORT, 'Cannot link archived lead');
+              END;
+
+
+            CREATE TRIGGER activities_customer_active_insert
+              BEFORE INSERT ON activities
+              WHEN NEW.customer_id IS NOT NULL
+                AND EXISTS (
+                  SELECT 1 FROM customers
+                  WHERE id = NEW.customer_id
+                    AND business_id = NEW.business_id
+                    AND archived = 1
+                )
+              BEGIN
+                SELECT RAISE(ABORT, 'Cannot link archived customer');
+              END;
+
+
+            CREATE TRIGGER activities_customer_active_update
+              BEFORE UPDATE OF customer_id, business_id ON activities
+              WHEN NEW.customer_id IS NOT NULL
+                AND (
+                  NEW.customer_id IS NOT OLD.customer_id
+                  OR NEW.business_id IS NOT OLD.business_id
+                )
+                AND EXISTS (
+                  SELECT 1 FROM customers
+                  WHERE id = NEW.customer_id
+                    AND business_id = NEW.business_id
+                    AND archived = 1
+                )
+              BEGIN
+                SELECT RAISE(ABORT, 'Cannot link archived customer');
+              END;
+
+
+            CREATE TRIGGER activities_lead_active_insert
+              BEFORE INSERT ON activities
+              WHEN NEW.lead_id IS NOT NULL
+                AND EXISTS (
+                  SELECT 1 FROM leads
+                  WHERE id = NEW.lead_id
+                    AND business_id = NEW.business_id
+                    AND archived = 1
+                )
+              BEGIN
+                SELECT RAISE(ABORT, 'Cannot link archived lead');
+              END;
+
+
+            CREATE TRIGGER activities_lead_active_update
+              BEFORE UPDATE OF lead_id, business_id ON activities
+              WHEN NEW.lead_id IS NOT NULL
+                AND (
+                  NEW.lead_id IS NOT OLD.lead_id
+                  OR NEW.business_id IS NOT OLD.business_id
+                )
+                AND EXISTS (
+                  SELECT 1 FROM leads
+                  WHERE id = NEW.lead_id
+                    AND business_id = NEW.business_id
+                    AND archived = 1
+                )
+              BEGIN
+                SELECT RAISE(ABORT, 'Cannot link archived lead');
+              END;
+
+
+            CREATE TRIGGER activities_deal_active_insert
+              BEFORE INSERT ON activities
+              WHEN NEW.deal_id IS NOT NULL
+                AND EXISTS (
+                  SELECT 1 FROM deals
+                  WHERE id = NEW.deal_id
+                    AND business_id = NEW.business_id
+                    AND archived = 1
+                )
+              BEGIN
+                SELECT RAISE(ABORT, 'Cannot link archived deal');
+              END;
+
+
+            CREATE TRIGGER activities_deal_active_update
+              BEFORE UPDATE OF deal_id, business_id ON activities
+              WHEN NEW.deal_id IS NOT NULL
+                AND (
+                  NEW.deal_id IS NOT OLD.deal_id
+                  OR NEW.business_id IS NOT OLD.business_id
+                )
+                AND EXISTS (
+                  SELECT 1 FROM deals
+                  WHERE id = NEW.deal_id
+                    AND business_id = NEW.business_id
+                    AND archived = 1
+                )
+              BEGIN
+                SELECT RAISE(ABORT, 'Cannot link archived deal');
+              END;
+
+            PRAGMA user_version = 3;
+
+      `);
+      const now = '2026-01-01T00:00:00.000Z';
+      v3.prepare("INSERT INTO users (id, email, password_hash, salt, role, created_at) VALUES ('u1', 'u@example.test', 'h', 's', 'admin', ?)").run(now);
+      v3.prepare('INSERT INTO businesses (id, name, created_at) VALUES (?, ?, ?)').run('biz', 'Synthetic', now);
+      v3.prepare(`INSERT INTO customers (id, business_id, type, name, created_at)
+        VALUES ('c1', 'biz', 'individual', 'Cust', ?)`).run(now);
+      v3.prepare(`INSERT INTO leads (id, business_id, customer_id, title, created_at, updated_at)
+        VALUES ('l1', 'biz', 'c1', 'Lead', ?, ?)`).run(now, now);
+      v3.prepare(`INSERT INTO deals (id, business_id, customer_id, lead_id, title, amount_minor, currency, created_at, updated_at)
+        VALUES ('d1', 'biz', 'c1', 'l1', 'Deal', 12345, 'USD', ?, ?)`).run(now, now);
+      v3.prepare(`INSERT INTO activities (id, business_id, customer_id, lead_id, deal_id, type, title, created_at, updated_at)
+        VALUES ('a1', 'biz', 'c1', 'l1', 'd1', 'call', 'Call', ?, ?)`).run(now, now);
+      expect(v3.prepare('PRAGMA user_version').get()?.user_version).toBe(3);
+      v3.close();
+
+      const db = openDatabase(path);
+      try {
+        expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(4);
+        expect(db.prepare("SELECT name FROM customers WHERE id = 'c1'").get()?.name).toBe('Cust');
+        expect(db.prepare("SELECT title FROM leads WHERE id = 'l1'").get()?.title).toBe('Lead');
+        expect(db.prepare("SELECT title FROM deals WHERE id = 'd1'").get()?.title).toBe('Deal');
+        expect(db.prepare("SELECT title FROM activities WHERE id = 'a1'").get()?.title).toBe('Call');
+        expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'products'").get()).toBeDefined();
+        expect(db.prepare('PRAGMA integrity_check').get()?.integrity_check).toBe('ok');
+        expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+      } finally { db.close(); }
+    });
+  });
+
+  it('rolls back a failed v3 to v4 migration atomically', () => {
+    withTemporaryDatabase(path => {
+      const v3 = new DatabaseSync(path);
+      v3.exec('PRAGMA foreign_keys = ON');
+      v3.exec(`
+
+            CREATE TABLE users (
+              id TEXT PRIMARY KEY,
+              email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+              password_hash TEXT NOT NULL,
+              salt TEXT NOT NULL,
+              role TEXT NOT NULL CHECK (
+                role IN ('admin', 'manager', 'sales')
+              ),
+              created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE sessions (
+              token_hash TEXT PRIMARY KEY,
+              user_id TEXT NOT NULL REFERENCES users(id)
+                ON DELETE CASCADE,
+              csrf_token TEXT NOT NULL,
+              expires_at INTEGER NOT NULL
+            );
+
+            CREATE INDEX sessions_user_idx
+              ON sessions(user_id);
+
+            CREATE INDEX sessions_expiry_idx
+              ON sessions(expires_at);
+
+            CREATE TABLE audit_logs (
+              id INTEGER PRIMARY KEY,
+              user_id TEXT REFERENCES users(id),
+              event TEXT NOT NULL,
+              created_at TEXT NOT NULL
+            );
+
+            PRAGMA user_version = 1;
+
+
+            CREATE TABLE businesses (
+              id TEXT PRIMARY KEY,
+              name TEXT NOT NULL,
+              email TEXT,
+              phone TEXT,
+              address TEXT,
+              currency TEXT,
+              created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE settings (
+              business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+              key TEXT NOT NULL,
+              value TEXT NOT NULL,
+              PRIMARY KEY (business_id, key)
+            );
+
+            CREATE TABLE customers (
+              id TEXT PRIMARY KEY,
+              business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+              type TEXT NOT NULL CHECK (type IN ('individual','company')),
+              name TEXT NOT NULL,
+              email TEXT,
+              phone TEXT,
+              address TEXT,
+              archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
+              created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX customers_business_idx ON customers(business_id);
+            CREATE INDEX customers_archived_idx ON customers(archived);
+
+            CREATE TABLE contacts (
+              id TEXT PRIMARY KEY,
+              customer_id TEXT NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+              name TEXT NOT NULL,
+              email TEXT,
+              phone TEXT,
+              position TEXT,
+              archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
+              created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX contacts_customer_idx ON contacts(customer_id);
+            CREATE INDEX contacts_archived_idx ON contacts(archived);
+
+            PRAGMA user_version = 2;
+
+
+            CREATE UNIQUE INDEX customers_id_business_idx ON customers(id, business_id);
+            CREATE TABLE leads (
+              id TEXT PRIMARY KEY,
+              business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+              customer_id TEXT,
+              assigned_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+              title TEXT NOT NULL CHECK (length(trim(title)) > 0),
+              status TEXT NOT NULL DEFAULT 'new'
+                CHECK (status IN ('new', 'contacted', 'qualified', 'converted', 'lost')),
+              archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              FOREIGN KEY (customer_id, business_id)
+                REFERENCES customers(id, business_id) ON DELETE RESTRICT
+            );
+            CREATE UNIQUE INDEX leads_id_business_idx ON leads(id, business_id);
+            CREATE INDEX leads_business_idx ON leads(business_id);
+            CREATE INDEX leads_customer_idx ON leads(customer_id);
+            CREATE INDEX leads_assigned_user_idx ON leads(assigned_user_id);
+            CREATE INDEX leads_status_idx ON leads(status);
+            CREATE INDEX leads_archived_idx ON leads(archived);
+
+            CREATE TABLE deals (
+              id TEXT PRIMARY KEY,
+              business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+              customer_id TEXT,
+              lead_id TEXT,
+              assigned_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+              title TEXT NOT NULL CHECK (length(trim(title)) > 0),
+              amount_minor INTEGER NOT NULL CHECK (
+                amount_minor >= 0 AND typeof(amount_minor) = 'integer'
+              ),
+              currency TEXT NOT NULL CHECK (currency GLOB '[A-Z][A-Z][A-Z]'),
+              status TEXT NOT NULL DEFAULT 'open'
+                CHECK (status IN ('open', 'won', 'lost')),
+              archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              UNIQUE (id, business_id),
+              FOREIGN KEY (customer_id, business_id)
+                REFERENCES customers(id, business_id) ON DELETE RESTRICT,
+              FOREIGN KEY (lead_id, business_id)
+                REFERENCES leads(id, business_id) ON DELETE RESTRICT
+            );
+            CREATE INDEX deals_business_idx ON deals(business_id);
+            CREATE INDEX deals_customer_idx ON deals(customer_id);
+            CREATE INDEX deals_lead_idx ON deals(lead_id);
+            CREATE INDEX deals_assigned_user_idx ON deals(assigned_user_id);
+            CREATE INDEX deals_status_idx ON deals(status);
+            CREATE INDEX deals_archived_idx ON deals(archived);
+
+            CREATE TABLE activities (
+              id TEXT PRIMARY KEY,
+              business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+              customer_id TEXT,
+              lead_id TEXT,
+              deal_id TEXT,
+              assigned_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+              type TEXT NOT NULL CHECK (type IN ('call', 'email', 'meeting', 'task', 'note')),
+              status TEXT NOT NULL DEFAULT 'planned'
+                CHECK (status IN ('planned', 'completed', 'cancelled')),
+              title TEXT NOT NULL CHECK (length(trim(title)) > 0),
+              due_at TEXT,
+              completed_at TEXT,
+              archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              FOREIGN KEY (customer_id, business_id)
+                REFERENCES customers(id, business_id) ON DELETE RESTRICT,
+              FOREIGN KEY (lead_id, business_id)
+                REFERENCES leads(id, business_id) ON DELETE RESTRICT,
+              FOREIGN KEY (deal_id, business_id)
+                REFERENCES deals(id, business_id) ON DELETE RESTRICT,
+              UNIQUE (id, business_id),
+              CHECK (customer_id IS NOT NULL OR lead_id IS NOT NULL OR deal_id IS NOT NULL)
+            );
+            CREATE INDEX activities_business_idx ON activities(business_id);
+            CREATE INDEX activities_customer_idx ON activities(customer_id);
+            CREATE INDEX activities_lead_idx ON activities(lead_id);
+            CREATE INDEX activities_deal_idx ON activities(deal_id);
+            CREATE INDEX activities_assigned_user_idx ON activities(assigned_user_id);
+            CREATE INDEX activities_status_idx ON activities(status);
+            CREATE INDEX activities_due_idx ON activities(due_at);
+            CREATE INDEX activities_archived_idx ON activities(archived);
+
+            CREATE TRIGGER leads_archive_read_only
+              BEFORE UPDATE ON leads
+              WHEN OLD.archived = 1
+              BEGIN
+                SELECT RAISE(ABORT, 'Archived leads are read-only');
+              END;
+
+            CREATE TRIGGER deals_archive_read_only
+              BEFORE UPDATE ON deals
+              WHEN OLD.archived = 1
+              BEGIN
+                SELECT RAISE(ABORT, 'Archived deals are read-only');
+              END;
+
+            CREATE TRIGGER activities_archive_read_only
+              BEFORE UPDATE ON activities
+              WHEN OLD.archived = 1
+              BEGIN
+                SELECT RAISE(ABORT, 'Archived activities are read-only');
+              END;
+
+            CREATE TRIGGER leads_prevent_hard_delete
+              BEFORE DELETE ON leads
+              BEGIN
+                SELECT RAISE(ABORT, 'Permanent deletion of leads is prohibited');
+              END;
+
+            CREATE TRIGGER deals_prevent_hard_delete
+              BEFORE DELETE ON deals
+              BEGIN
+                SELECT RAISE(ABORT, 'Permanent deletion of deals is prohibited');
+              END;
+
+            CREATE TRIGGER activities_prevent_hard_delete
+              BEFORE DELETE ON activities
+              BEGIN
+                SELECT RAISE(ABORT, 'Permanent deletion of activities is prohibited');
+              END;
+
+
+            CREATE TRIGGER leads_customer_active_insert
+              BEFORE INSERT ON leads
+              WHEN NEW.customer_id IS NOT NULL
+                AND EXISTS (
+                  SELECT 1 FROM customers
+                  WHERE id = NEW.customer_id
+                    AND business_id = NEW.business_id
+                    AND archived = 1
+                )
+              BEGIN
+                SELECT RAISE(ABORT, 'Cannot link archived customer');
+              END;
+
+
+            CREATE TRIGGER leads_customer_active_update
+              BEFORE UPDATE OF customer_id, business_id ON leads
+              WHEN NEW.customer_id IS NOT NULL
+                AND (
+                  NEW.customer_id IS NOT OLD.customer_id
+                  OR NEW.business_id IS NOT OLD.business_id
+                )
+                AND EXISTS (
+                  SELECT 1 FROM customers
+                  WHERE id = NEW.customer_id
+                    AND business_id = NEW.business_id
+                    AND archived = 1
+                )
+              BEGIN
+                SELECT RAISE(ABORT, 'Cannot link archived customer');
+              END;
+
+
+            CREATE TRIGGER deals_customer_active_insert
+              BEFORE INSERT ON deals
+              WHEN NEW.customer_id IS NOT NULL
+                AND EXISTS (
+                  SELECT 1 FROM customers
+                  WHERE id = NEW.customer_id
+                    AND business_id = NEW.business_id
+                    AND archived = 1
+                )
+              BEGIN
+                SELECT RAISE(ABORT, 'Cannot link archived customer');
+              END;
+
+
+            CREATE TRIGGER deals_customer_active_update
+              BEFORE UPDATE OF customer_id, business_id ON deals
+              WHEN NEW.customer_id IS NOT NULL
+                AND (
+                  NEW.customer_id IS NOT OLD.customer_id
+                  OR NEW.business_id IS NOT OLD.business_id
+                )
+                AND EXISTS (
+                  SELECT 1 FROM customers
+                  WHERE id = NEW.customer_id
+                    AND business_id = NEW.business_id
+                    AND archived = 1
+                )
+              BEGIN
+                SELECT RAISE(ABORT, 'Cannot link archived customer');
+              END;
+
+
+            CREATE TRIGGER deals_lead_active_insert
+              BEFORE INSERT ON deals
+              WHEN NEW.lead_id IS NOT NULL
+                AND EXISTS (
+                  SELECT 1 FROM leads
+                  WHERE id = NEW.lead_id
+                    AND business_id = NEW.business_id
+                    AND archived = 1
+                )
+              BEGIN
+                SELECT RAISE(ABORT, 'Cannot link archived lead');
+              END;
+
+
+            CREATE TRIGGER deals_lead_active_update
+              BEFORE UPDATE OF lead_id, business_id ON deals
+              WHEN NEW.lead_id IS NOT NULL
+                AND (
+                  NEW.lead_id IS NOT OLD.lead_id
+                  OR NEW.business_id IS NOT OLD.business_id
+                )
+                AND EXISTS (
+                  SELECT 1 FROM leads
+                  WHERE id = NEW.lead_id
+                    AND business_id = NEW.business_id
+                    AND archived = 1
+                )
+              BEGIN
+                SELECT RAISE(ABORT, 'Cannot link archived lead');
+              END;
+
+
+            CREATE TRIGGER activities_customer_active_insert
+              BEFORE INSERT ON activities
+              WHEN NEW.customer_id IS NOT NULL
+                AND EXISTS (
+                  SELECT 1 FROM customers
+                  WHERE id = NEW.customer_id
+                    AND business_id = NEW.business_id
+                    AND archived = 1
+                )
+              BEGIN
+                SELECT RAISE(ABORT, 'Cannot link archived customer');
+              END;
+
+
+            CREATE TRIGGER activities_customer_active_update
+              BEFORE UPDATE OF customer_id, business_id ON activities
+              WHEN NEW.customer_id IS NOT NULL
+                AND (
+                  NEW.customer_id IS NOT OLD.customer_id
+                  OR NEW.business_id IS NOT OLD.business_id
+                )
+                AND EXISTS (
+                  SELECT 1 FROM customers
+                  WHERE id = NEW.customer_id
+                    AND business_id = NEW.business_id
+                    AND archived = 1
+                )
+              BEGIN
+                SELECT RAISE(ABORT, 'Cannot link archived customer');
+              END;
+
+
+            CREATE TRIGGER activities_lead_active_insert
+              BEFORE INSERT ON activities
+              WHEN NEW.lead_id IS NOT NULL
+                AND EXISTS (
+                  SELECT 1 FROM leads
+                  WHERE id = NEW.lead_id
+                    AND business_id = NEW.business_id
+                    AND archived = 1
+                )
+              BEGIN
+                SELECT RAISE(ABORT, 'Cannot link archived lead');
+              END;
+
+
+            CREATE TRIGGER activities_lead_active_update
+              BEFORE UPDATE OF lead_id, business_id ON activities
+              WHEN NEW.lead_id IS NOT NULL
+                AND (
+                  NEW.lead_id IS NOT OLD.lead_id
+                  OR NEW.business_id IS NOT OLD.business_id
+                )
+                AND EXISTS (
+                  SELECT 1 FROM leads
+                  WHERE id = NEW.lead_id
+                    AND business_id = NEW.business_id
+                    AND archived = 1
+                )
+              BEGIN
+                SELECT RAISE(ABORT, 'Cannot link archived lead');
+              END;
+
+
+            CREATE TRIGGER activities_deal_active_insert
+              BEFORE INSERT ON activities
+              WHEN NEW.deal_id IS NOT NULL
+                AND EXISTS (
+                  SELECT 1 FROM deals
+                  WHERE id = NEW.deal_id
+                    AND business_id = NEW.business_id
+                    AND archived = 1
+                )
+              BEGIN
+                SELECT RAISE(ABORT, 'Cannot link archived deal');
+              END;
+
+
+            CREATE TRIGGER activities_deal_active_update
+              BEFORE UPDATE OF deal_id, business_id ON activities
+              WHEN NEW.deal_id IS NOT NULL
+                AND (
+                  NEW.deal_id IS NOT OLD.deal_id
+                  OR NEW.business_id IS NOT OLD.business_id
+                )
+                AND EXISTS (
+                  SELECT 1 FROM deals
+                  WHERE id = NEW.deal_id
+                    AND business_id = NEW.business_id
+                    AND archived = 1
+                )
+              BEGIN
+                SELECT RAISE(ABORT, 'Cannot link archived deal');
+              END;
+
+            PRAGMA user_version = 3;
+
+      `);
+      v3.exec('CREATE TABLE products (id TEXT PRIMARY KEY);');
+      v3.close();
+
+      expect(() => openDatabase(path)).toThrow();
+      const check = new DatabaseSync(path);
+      try {
+        expect(check.prepare('PRAGMA user_version').get()?.user_version).toBe(3);
+        expect(check.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'product_categories'").get()).toBeUndefined();
+        expect(check.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'inventory_movements'").get()).toBeUndefined();
+        expect(check.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'products'").get()).toBeDefined();
+      } finally { check.close(); }
+    });
   });
 });
