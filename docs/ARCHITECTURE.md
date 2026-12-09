@@ -87,6 +87,43 @@ Disabled by default.
 No real customer data sent to external AI services
 without explicit approval and verified privacy controls.
 
+## Phase 3 additions (as-built)
+
+### Cross-record integrity
+
+- `validateActivityConsistency` is business-scoped; resolves the deal's own
+  linked lead's customer; rejects an activity whose resolved customer set
+  has more than one member even when the activity supplies no
+  `customer_id`.
+- `PUT /api/leads/:id` refuses (409) a customer change that would leave any
+  linked activity inconsistent. The guard fetches every activity that
+  references this lead either directly (`activity.lead_id = lead`) or
+  indirectly through a deal whose `deal.lead_id = lead`, computes the
+  customer set that would exist for that activity after applying the
+  proposed new customer for this lead, and refuses the update if the set
+  has more than one member. Archived activities are included so historical
+  relationship consistency is preserved even when the activity is
+  read-only.
+- `PUT /api/deals/:id` refuses (409) a customer change and a lead change
+  that would leave an already-linked activity inconsistent.
+- `GET /api/customers` search escapes `%`, `_`, and `\` with
+  `ESCAPE '\'`, matching leads, deals, and activities.
+
+### Timestamp handling
+
+`due_at` is validated by `z.string().datetime()` then canonicalized on
+create and update to `YYYY-MM-DDTHH:MM:SS.mmmZ`. Legacy rows written
+before this change are not rewritten in storage; overdue, upcoming, and
+ordering queries normalize through `strftime('%Y-%m-%dT%H:%M:%fZ', due_at)`.
+
+### Money
+
+Dashboard aggregation reads `CAST(amount_minor AS TEXT)` per row and parses
+with `BigInt`, summing per currency. Per-currency totals <=
+`Number.MAX_SAFE_INTEGER` return exact JS numbers; totals above that return
+`overflow: true`, `total_minor: null`, and an exact `total_major` decimal
+string. SQL `SUM()` is not used.
+
 ## Design
 
 Professional white and blue interface.

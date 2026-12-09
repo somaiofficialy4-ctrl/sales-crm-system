@@ -259,6 +259,26 @@ describe('Customer management endpoints', () => {
     expect(events).toEqual(['customer_created', 'customer_updated', 'customer_archived']);
   });
 
+  it('treats search wildcards literally including percent, underscore, and backslash', async () => {
+    const { agent, csrf } = await login();
+    await configureBusiness(agent, csrf);
+    for (const name of ['Discount 50%', 'Code_A', 'CodeBA', 'Back\\slash', 'Backslash plain']) {
+      expect((await createCustomer(agent, csrf, { ...validCustomer, name })).status).toBe(201);
+    }
+    const percent = await agent.get('/api/customers?search=%25');
+    expect(percent.status).toBe(200);
+    expect(percent.body.customers.map((row: { name: string }) => row.name))
+      .toEqual(['Discount 50%']);
+    const underscore = await agent.get('/api/customers?search=_');
+    expect(underscore.status).toBe(200);
+    expect(underscore.body.customers.map((row: { name: string }) => row.name))
+      .toEqual(['Code_A']);
+    const backslash = await agent.get('/api/customers?search=' + encodeURIComponent('Back\\'));
+    expect(backslash.status).toBe(200);
+    expect(backslash.body.customers.map((row: { name: string }) => row.name))
+      .toEqual(['Back\\slash']);
+  });
+
   it('enforces customer archive permissions for every role', async () => {
     const { agent, csrf } = await login();
     await configureBusiness(agent, csrf);

@@ -299,6 +299,54 @@ describe('Deal management API', () => {
     expect((await create(agent, csrf)).status).toBe(201);
   });
 
+  it('refuses deal customer changes that would orphan an existing activity', async () => {
+    const { agent, csrf } = await login(); await configure(agent, csrf);
+    const cA = await customer(agent, csrf, 'Guard customer A');
+    const cB = await customer(agent, csrf, 'Guard customer B');
+    const dealId = await create(agent, csrf, { ...dealInput, customer_id: cA });
+    expect(dealId.status).toBe(201);
+    const act = await agent.post('/api/activities').set('Origin', origin).set('x-csrf-token', csrf).send({
+      type: 'task', title: 'Deal customer guarded',
+      customer_id: cA, deal_id: dealId.body.id
+    });
+    expect(act.status).toBe(201);
+    expect((await agent.put(`/api/deals/${dealId.body.id}`)
+      .set('Origin', origin).set('x-csrf-token', csrf)
+      .send({ customer_id: cB })).status).toBe(409);
+  });
+
+  it('refuses deal lead changes that would orphan an existing activity', async () => {
+    const { agent, csrf } = await login(); await configure(agent, csrf);
+    const c = await customer(agent, csrf, 'Guard lead customer');
+    const leadOld = await lead(agent, csrf, c);
+    const leadNew = await lead(agent, csrf, c);
+    const dealId = await create(agent, csrf, { ...dealInput, lead_id: leadOld });
+    expect(dealId.status).toBe(201);
+    const act = await agent.post('/api/activities').set('Origin', origin).set('x-csrf-token', csrf).send({
+      type: 'task', title: 'Deal lead guarded',
+      customer_id: c, deal_id: dealId.body.id, lead_id: leadOld
+    });
+    expect(act.status).toBe(201);
+    expect((await agent.put(`/api/deals/${dealId.body.id}`)
+      .set('Origin', origin).set('x-csrf-token', csrf)
+      .send({ lead_id: leadNew })).status).toBe(409);
+  });
+
+  it('refuses lead customer changes that would orphan an existing activity', async () => {
+    const { agent, csrf } = await login(); await configure(agent, csrf);
+    const cA = await customer(agent, csrf, 'Lead guard A');
+    const cB = await customer(agent, csrf, 'Lead guard B');
+    const leadId = await lead(agent, csrf, cA);
+    const act = await agent.post('/api/activities').set('Origin', origin).set('x-csrf-token', csrf).send({
+      type: 'task', title: 'Lead customer guarded',
+      customer_id: cA, lead_id: leadId
+    });
+    expect(act.status).toBe(201);
+    expect((await agent.put(`/api/leads/${leadId}`)
+      .set('Origin', origin).set('x-csrf-token', csrf)
+      .send({ customer_id: cB })).status).toBe(409);
+  });
+
   it('writes audit events atomically and isolates deals and relations by business', async () => {
     const { agent, csrf } = await login(); await configure(agent, csrf);
     const created = await create(agent, csrf); expect(created.status).toBe(201);

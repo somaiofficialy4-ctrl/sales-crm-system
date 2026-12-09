@@ -273,3 +273,47 @@ Date: 2026-12-08
 - Updated checkpoint with 03C.3B, 03C.3C, 03C.3E, 03C.3F.
 - Full regression: typecheck, lint, test, build, e2e all PASS.
 - No code changes; documentation only.
+
+## Batch 03G — Final validation (V10)
+
+Date: 2026-12-09T15:44:14Z
+- Typecheck: PASS
+- Lint: PASS
+- Automated tests: 152/152 PASS (failed=0, pending=0)
+- Build: PASS
+- Browser E2E: 82/82 PASS
+- No SKIP lines emitted in browser output
+- Schema: V3 unchanged
+- No commit, no tag, no deploy performed.
+- Phase 3 ends here; Batch 04 not started.
+
+Fixes applied in 03G:
+- Customers search escaping (%, _, \\).
+- validateActivityConsistency: business-scoped; resolves deal's linked
+  lead's customer; rejects an activity whose resolved customer set has
+  more than one member even without an explicit customer_id.
+- Lead customer-change guard: uniform affected-activity validation
+  including archived activities; catches direct and indirect (via deals)
+  references, including the case of an activity referencing both a lead
+  and an independent deal with no explicit customer_id.
+- Deal customer-change guard (409) and deal lead-change guard (409).
+- due_at canonicalized on create AND update to .mmmZ; legacy rows are
+  read via strftime('%Y-%m-%dT%H:%M:%fZ', due_at) in overdue, upcoming,
+  and ordering queries (not rewritten in storage).
+- Dashboard aggregation reads CAST(amount_minor AS TEXT) and parses with
+  BigInt, preserving any 64-bit SQLite integer exactly.
+- Sales-role deal archive browser test now real (no SKIP).
+
+Regression tests added:
+- customers.test.ts: wildcard literal search for %, _, \\ .
+- activities.test.ts: indirect lead/deal mismatch; deal carrying
+  conflicting linked lead; lead update orphaning deal-only activity;
+  valid lead change with deal-only no explicit customer; lead +
+  independent deal conflict resolved against post-update state;
+  archived activity becoming inconsistent on lead customer change;
+  canonical due_at on create and update; legacy mixed-precision due_at.
+- deals.test.ts: lead customer-change 409, deal customer-change 409,
+  deal lead-change 409.
+- dashboard.test.ts: MAX_SAFE exact non-overflow; beyond-MAX legacy row
+  overflow=true with exact total_major.
+- browser-smoke.mjs: Sales role cannot archive deals (real, no SKIP).

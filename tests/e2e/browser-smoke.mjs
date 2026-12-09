@@ -1039,7 +1039,59 @@ try {
 
   // TODO(Module 1): sales role archive gating requires user management API.
   // Skipped until Batch 04 (user management).
-  console.log('SKIP: Sales cannot archive deals (requires user management API)');
+  // Sales-role archive gating (resolved without a user-management API).
+  {
+    const salesContext = await browser.newContext({
+      viewport: { width: 1366, height: 768 }
+    });
+    try {
+      const salesPage = await salesContext.newPage();
+      salesPage.setDefaultTimeout(15000);
+      await salesPage.goto(base);
+      await salesPage.waitForURL('**/login');
+      await salesPage.getByLabel('Email').fill('browser-sales@example.test');
+      await salesPage.getByLabel('Password').fill(password);
+      await salesPage.getByRole('button', { name: 'Sign In' }).click();
+      await salesPage.getByRole('heading', { name: 'Dashboard', exact: true }).waitFor();
+      await salesPage.getByRole('link', { name: 'Deals', exact: true }).click();
+      await salesPage.getByRole('heading', { name: 'Deals', exact: true }).waitFor();
+      const activeDealRow = salesPage.getByRole('row').filter({ hasText: 'Synthetic Customer Deal' });
+      await activeDealRow.waitFor();
+      assert.equal(await activeDealRow.getByRole('button', { name: 'Edit', exact: true }).count(), 1,
+        'Sales role must still see Edit on active deals');
+      assert.equal(await activeDealRow.getByRole('button', { name: 'Archive', exact: true }).count(), 0,
+        'Sales role must not see Archive on deals');
+      const dealId = await salesPage.evaluate(async () => {
+        const res = await fetch('/api/deals?search=Synthetic%20Customer%20Deal&archived=0&limit=5', { credentials: 'same-origin' });
+        if (!res.ok) return null;
+        const data = await res.json();
+        const row = (data.deals || []).find(d => d.title === 'Synthetic Customer Deal');
+        return row ? row.id : null;
+      });
+      assert.ok(dealId, 'expected to locate Synthetic Customer Deal via API');
+      const csrf = await salesPage.evaluate(async () => {
+        const res = await fetch('/api/auth/me', { credentials: 'same-origin' });
+        if (!res.ok) return null;
+        const body = await res.json();
+        return body ? body.csrfToken : null;
+      });
+      assert.ok(csrf, 'expected CSRF token for sales user');
+      const apiStatus = await salesPage.evaluate(async ({ id, token }) => {
+        const res = await fetch(`/api/deals/${id}/archive`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': token },
+          body: '{}'
+        });
+        return res.status;
+      }, { id: dealId, token: csrf });
+      assert.equal(apiStatus, 403, 'Sales archive API must return 403');
+    } finally {
+      await salesContext.close();
+    }
+    pass('Sales role cannot archive deals');
+  }
+
 
   await customerDealRow.getByRole('button', { name: 'Archive', exact: true }).click();
   const escapeDialog = page.getByRole('alertdialog');
@@ -1387,9 +1439,9 @@ try {
 
   pass('No uncaught browser JavaScript errors');
 
-  assert.equal(passed, 81);
+  assert.equal(passed, 82);
 
-  console.log(`BROWSER E2E: ${passed}/81 PASS`);
+  console.log(`BROWSER E2E: ${passed}/82 PASS`);
 
   await context.close();
 

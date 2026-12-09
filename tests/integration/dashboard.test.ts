@@ -146,6 +146,38 @@ describe('Dashboard API', () => {
     expect(usd.count).toBe(2);
   });
 
+  it('returns exact total_minor when per-currency sum equals Number.MAX_SAFE_INTEGER', async () => {
+    const { agent, csrf } = await login(); await configure(agent, csrf);
+    const maxSafe = Number.MAX_SAFE_INTEGER;
+    await deal(agent, csrf, { title: 'Max single USD', amount_minor: maxSafe, currency: 'USD', status: 'open' });
+    const r = await agent.get('/api/dashboard');
+    expect(r.status).toBe(200);
+    const usd = r.body.pipeline.byCurrency.find((b: { currency: string }) => b.currency === 'USD');
+    expect(usd.overflow).toBe(false);
+    expect(usd.total_minor).toBe(maxSafe);
+    expect(usd.total_major).toBe('90071992547409.91');
+    expect(usd.count).toBe(1);
+  });
+
+  it('preserves precision for a legacy row whose amount_minor exceeds Number.MAX_SAFE_INTEGER', async () => {
+    const { agent, csrf } = await login(); await configure(agent, csrf);
+    const businessRow = db.prepare('SELECT id FROM businesses LIMIT 1').get() as { id: string };
+    const businessId = businessRow.id;
+    const bigAmount = '9007199254740993';
+    db.prepare(`INSERT INTO deals
+      (id, business_id, title, amount_minor, currency, status, archived, created_at, updated_at)
+      VALUES ('00000000-0000-4000-8000-000000000b01', ?, 'Legacy beyond-safe USD', CAST(? AS INTEGER), 'USD', 'open', 0, ?, ?)`)
+      .run(businessId, bigAmount, new Date().toISOString(), new Date().toISOString());
+    const r = await agent.get('/api/dashboard');
+    expect(r.status).toBe(200);
+    const usd = r.body.pipeline.byCurrency.find((b: { currency: string }) => b.currency === 'USD');
+    expect(usd).toBeDefined();
+    expect(usd.overflow).toBe(true);
+    expect(usd.total_minor).toBeNull();
+    expect(usd.total_major).toBe('90071992547409.93');
+    expect(usd.count).toBe(1);
+  });
+
   it('counts planned, completed, cancelled and overdue activities, and lists upcoming and recent', async () => {
     const { agent, csrf } = await login(); await configure(agent, csrf);
     const cid = await customer(agent, csrf);

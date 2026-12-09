@@ -419,9 +419,10 @@ export function createApp(db: DatabaseSync) {
     const { search, type, archived, page, limit } = parsedQuery.data;
     const business = db.prepare('SELECT id FROM businesses LIMIT 1').get();
     if (!business) { res.status(400).json({ error: 'Business not configured' }); return; }
-    const filter = `business_id = ? AND archived = ? AND name LIKE ? AND (? IS NULL OR type = ?)`;
+    const escapedSearch = search.replace(/[\\%_]/g, '\\$&');
+    const filter = `business_id = ? AND archived = ? AND name LIKE ? ESCAPE '\\' AND (? IS NULL OR type = ?)`;
     const total = Number(db.prepare(`SELECT COUNT(*) AS total FROM customers WHERE ${filter}`)
-      .get(business.id, archived, `%${search}%`, type ?? null, type ?? null)?.total ?? 0);
+      .get(business.id, archived, `%${escapedSearch}%`, type ?? null, type ?? null)?.total ?? 0);
     const pageCount = Math.max(1, Math.ceil(total / limit));
     const currentPage = Math.min(page, pageCount);
     const offset = (currentPage - 1) * limit;
@@ -429,11 +430,11 @@ export function createApp(db: DatabaseSync) {
       SELECT * FROM customers
       WHERE business_id = ?
         AND archived = ?
-        AND name LIKE ?
+        AND name LIKE ? ESCAPE '\\'
         AND (? IS NULL OR type = ?)
       ORDER BY created_at DESC, id DESC
       LIMIT ? OFFSET ?
-    `).all(business.id, archived, `%${search}%`, type ?? null, type ?? null, limit, offset);
+    `).all(business.id, archived, `%${escapedSearch}%`, type ?? null, type ?? null, limit, offset);
     res.json({ customers: rows, page: currentPage, limit, total, pageCount });
   });
 
@@ -835,6 +836,69 @@ export function createApp(db: DatabaseSync) {
           });
           return;
         }
+
+        // Uniform affected-activity validation against the proposed
+        // post-update state.
+        //
+        // Every activity that references this lead either directly
+        // (activity.lead_id = lead) or indirectly through a deal whose
+        // deal.lead_id = lead is fetched. Archived activities are
+        // included: preserving historical relationship consistency
+        // matters even when the activity is read-only. For each affected
+        // activity, the customer that each reference would resolve to
+        // *after* the update is computed using nextCustomer for this
+        // lead and the pre-existing customer for the deal (or the deal's
+        // own linked lead, if any). If an activity would end up with two
+        // different resolved customers, the update is refused.
+        const affectedActivities = db.prepare(`
+          SELECT a.id, a.customer_id, a.lead_id, a.deal_id,
+                 d.customer_id AS deal_customer_id,
+                 d.lead_id AS deal_lead_id,
+                 dl.customer_id AS deal_lead_customer_id
+          FROM activities a
+          LEFT JOIN deals d ON d.id = a.deal_id AND d.business_id = a.business_id
+          LEFT JOIN leads dl ON dl.id = d.lead_id AND dl.business_id = d.business_id
+          WHERE a.business_id = (SELECT id FROM businesses LIMIT 1)
+            AND (
+              a.lead_id = ?
+              OR (a.lead_id IS NULL AND a.deal_id IN (
+                    SELECT id FROM deals WHERE lead_id = ? AND business_id = a.business_id
+                  ))
+            )
+        `).all(req.params.id, req.params.id) as Array<{
+          id: string;
+          customer_id: string | null;
+          lead_id: string | null;
+          deal_id: string | null;
+          deal_customer_id: string | null;
+          deal_lead_id: string | null;
+          deal_lead_customer_id: string | null;
+        }>;
+
+        for (const activity of affectedActivities) {
+          const resolved = new Set<string>();
+          const explicit = activity.customer_id;
+          if (explicit) resolved.add(explicit);
+          if (activity.lead_id === req.params.id) {
+            if (nextCustomer) resolved.add(nextCustomer);
+          }
+          if (activity.deal_id) {
+            if (activity.deal_customer_id) {
+              resolved.add(activity.deal_customer_id);
+            } else if (activity.deal_lead_id) {
+              if (activity.deal_lead_id === req.params.id) {
+                if (nextCustomer) resolved.add(nextCustomer);
+              } else if (activity.deal_lead_customer_id) {
+                resolved.add(activity.deal_lead_customer_id);
+              }
+            }
+          }
+          if (resolved.size > 1) {
+            db.exec('ROLLBACK');
+            res.status(409).json({ error: 'Customer conflicts with an existing linked activity' });
+            return;
+          }
+        }
       }
 
       // Partial updates preserve omitted keys; null explicitly clears optional relationships.
@@ -1011,6 +1075,75 @@ export function createApp(db: DatabaseSync) {
       if (nextCustomer && lead?.customer_id && nextCustomer !== lead.customer_id) {
         db.exec('ROLLBACK'); res.status(400).json({ error: 'Customer does not match the lead' }); return;
       }
+
+      if (nextCustomer !== current.customer_id && nextCustomer !== null) {
+        const conflictingActivity = db.prepare(`
+          SELECT 1 FROM activities
+          WHERE business_id = (SELECT id FROM businesses LIMIT 1)
+            AND deal_id = ?
+            AND customer_id IS NOT NULL
+            AND customer_id <> ?
+          LIMIT 1
+        `).get(req.params.id, nextCustomer);
+        if (conflictingActivity) {
+          db.exec('ROLLBACK');
+          res.status(409).json({ error: 'Customer conflicts with an existing linked activity' });
+          return;
+        }
+        const crossLeadActivity = db.prepare(`
+          SELECT 1 FROM activities
+          WHERE business_id = (SELECT id FROM businesses LIMIT 1)
+            AND deal_id = ?
+            AND customer_id IS NULL
+            AND lead_id IS NOT NULL
+            AND lead_id IN (
+              SELECT id FROM leads WHERE customer_id IS NOT NULL AND customer_id <> ?
+            )
+          LIMIT 1
+        `).get(req.params.id, nextCustomer);
+        if (crossLeadActivity) {
+          db.exec('ROLLBACK');
+          res.status(409).json({ error: 'Customer conflicts with an existing linked activity' });
+          return;
+        }
+      }
+
+      if (nextLead !== current.lead_id && nextLead !== null) {
+        const conflictingActivityLead = db.prepare(`
+          SELECT 1 FROM activities
+          WHERE business_id = (SELECT id FROM businesses LIMIT 1)
+            AND deal_id = ?
+            AND lead_id IS NOT NULL
+            AND lead_id <> ?
+          LIMIT 1
+        `).get(req.params.id, nextLead);
+        if (conflictingActivityLead) {
+          db.exec('ROLLBACK');
+          res.status(409).json({ error: 'Lead conflicts with an existing linked activity' });
+          return;
+        }
+        const newLeadCustomerRow = db.prepare(
+          'SELECT customer_id FROM leads WHERE id = ? AND business_id = (SELECT id FROM businesses LIMIT 1)'
+        ).get(nextLead) as { customer_id: string | null } | undefined;
+        const newLeadCustomerId = newLeadCustomerRow?.customer_id ?? null;
+        if (newLeadCustomerId) {
+          const conflictingCustomerActivity = db.prepare(`
+            SELECT 1 FROM activities
+            WHERE business_id = (SELECT id FROM businesses LIMIT 1)
+              AND deal_id = ?
+              AND lead_id IS NULL
+              AND customer_id IS NOT NULL
+              AND customer_id <> ?
+            LIMIT 1
+          `).get(req.params.id, newLeadCustomerId);
+          if (conflictingCustomerActivity) {
+            db.exec('ROLLBACK');
+            res.status(409).json({ error: 'Lead conflicts with an existing linked activity' });
+            return;
+          }
+        }
+      }
+
       if (changes.assigned_user_id && !db.prepare('SELECT 1 FROM users WHERE id = ?').get(changes.assigned_user_id)) {
         db.exec('ROLLBACK'); res.status(400).json({ error: 'Assigned user not found' }); return;
       }
@@ -1054,6 +1187,10 @@ export function createApp(db: DatabaseSync) {
   const activityTypes = ['call', 'email', 'meeting', 'task', 'note'] as const;
   const activityStatuses = ['planned', 'completed', 'cancelled'] as const;
 
+  const datetimeSchema = z.string().datetime().transform((value) => {
+    return new Date(value).toISOString();
+  });
+
   const activityCreateSchema = z.object({
     type: z.enum(activityTypes),
     title: z.string().trim().min(1).max(255),
@@ -1062,7 +1199,7 @@ export function createApp(db: DatabaseSync) {
     lead_id: z.string().uuid().nullable().optional(),
     deal_id: z.string().uuid().nullable().optional(),
     assigned_user_id: z.string().uuid().nullable().optional(),
-    due_at: z.string().datetime().nullable().optional()
+    due_at: datetimeSchema.nullable().optional()
   }).strict().refine(v => v.customer_id || v.lead_id || v.deal_id, {
     message: 'An activity must link to a customer, lead, or deal'
   });
@@ -1075,7 +1212,7 @@ export function createApp(db: DatabaseSync) {
     lead_id: z.string().uuid().nullable().optional(),
     deal_id: z.string().uuid().nullable().optional(),
     assigned_user_id: z.string().uuid().nullable().optional(),
-    due_at: z.string().datetime().nullable().optional()
+    due_at: datetimeSchema.nullable().optional()
   }).strict().refine(v => Object.keys(v).length > 0, {
     message: 'At least one field is required'
   });
@@ -1138,19 +1275,41 @@ export function createApp(db: DatabaseSync) {
     const customerId = data.customer_id ?? null;
     const leadId = data.lead_id ?? null;
     const dealId = data.deal_id ?? null;
+    let leadCustomerId: string | null = null;
+    let dealCustomerId: string | null = null;
+    let dealLeadCustomerId: string | null = null;
     if (leadId) {
-      const lead = db.prepare('SELECT customer_id FROM leads WHERE id = ?').get(leadId) as { customer_id: string | null } | undefined;
-      if (lead?.customer_id && customerId && lead.customer_id !== customerId) {
+      const lead = db.prepare('SELECT customer_id FROM leads WHERE id = ? AND business_id = (SELECT id FROM businesses LIMIT 1)').get(leadId) as { customer_id: string | null } | undefined;
+      leadCustomerId = lead?.customer_id ?? null;
+      if (leadCustomerId && customerId && leadCustomerId !== customerId) {
         return { error: 'Customer does not match the linked lead', status: 400 };
       }
     }
     if (dealId) {
-      const deal = db.prepare('SELECT customer_id, lead_id FROM deals WHERE id = ?').get(dealId) as { customer_id: string | null; lead_id: string | null } | undefined;
-      if (deal?.customer_id && customerId && deal.customer_id !== customerId) {
+      const deal = db.prepare('SELECT customer_id, lead_id FROM deals WHERE id = ? AND business_id = (SELECT id FROM businesses LIMIT 1)').get(dealId) as { customer_id: string | null; lead_id: string | null } | undefined;
+      dealCustomerId = deal?.customer_id ?? null;
+      const dealLeadId = deal?.lead_id ?? null;
+      if (dealCustomerId && customerId && dealCustomerId !== customerId) {
         return { error: 'Customer does not match the linked deal', status: 400 };
       }
-      if (deal?.lead_id && leadId && deal.lead_id !== leadId) {
+      if (dealLeadId && leadId && dealLeadId !== leadId) {
         return { error: 'Lead does not match the linked deal', status: 400 };
+      }
+      if (dealLeadId) {
+        const dealLead = db.prepare('SELECT customer_id FROM leads WHERE id = ? AND business_id = (SELECT id FROM businesses LIMIT 1)').get(dealLeadId) as { customer_id: string | null } | undefined;
+        dealLeadCustomerId = dealLead?.customer_id ?? null;
+        if (dealLeadCustomerId && customerId && dealLeadCustomerId !== customerId) {
+          return { error: 'Customer does not match the deal\'s linked lead', status: 400 };
+        }
+      }
+    }
+    if (!customerId) {
+      const effectiveCustomers = new Set<string>();
+      if (leadCustomerId) effectiveCustomers.add(leadCustomerId);
+      if (dealCustomerId) effectiveCustomers.add(dealCustomerId);
+      if (dealLeadCustomerId) effectiveCustomers.add(dealLeadCustomerId);
+      if (effectiveCustomers.size > 1) {
+        return { error: 'Linked lead and deal belong to different customers', status: 400 };
       }
     }
     return undefined;
@@ -1211,7 +1370,7 @@ export function createApp(db: DatabaseSync) {
     if (overdue === '1') {
       conditions.push("status = 'planned'");
       conditions.push('due_at IS NOT NULL');
-      conditions.push('due_at < ?');
+      conditions.push("strftime('%Y-%m-%dT%H:%M:%fZ', due_at) < ?");
       values.push(new Date().toISOString());
     }
     const where = conditions.join(' AND ');
@@ -1222,7 +1381,7 @@ export function createApp(db: DatabaseSync) {
       ORDER BY
         CASE WHEN status = 'planned' AND due_at IS NOT NULL THEN 0 ELSE 1 END,
         due_at IS NULL,
-        due_at ASC,
+        strftime('%Y-%m-%dT%H:%M:%fZ', due_at) ASC,
         created_at DESC, id DESC
       LIMIT ? OFFSET ?`)
       .all(...values, limit, (currentPage - 1) * limit);
@@ -1392,16 +1551,16 @@ export function createApp(db: DatabaseSync) {
 
     function aggregatePerCurrency(status: 'open' | 'won'): SafeBucket[] {
       const rows = db.prepare(`
-        SELECT currency, amount_minor FROM deals
+        SELECT currency, CAST(amount_minor AS TEXT) AS amount_minor_text FROM deals
         WHERE business_id = ? AND archived = 0 AND status = ?
         ORDER BY currency ASC, id ASC
-      `).all(businessId, status) as { currency: string; amount_minor: number }[];
+      `).all(businessId, status) as { currency: string; amount_minor_text: string }[];
       const grouped = new Map<string, { count: number; total: bigint }>();
       for (const row of rows) {
         const cur = String(row.currency);
         const current = grouped.get(cur) ?? { count: 0, total: 0n };
         current.count += 1;
-        current.total += BigInt(row.amount_minor);
+        current.total += BigInt(String(row.amount_minor_text));
         grouped.set(cur, current);
       }
       const maxSafe = BigInt(Number.MAX_SAFE_INTEGER);
@@ -1446,15 +1605,15 @@ export function createApp(db: DatabaseSync) {
     const overdueActivities = Number(db.prepare(`
       SELECT COUNT(*) AS n FROM activities
       WHERE business_id = ? AND archived = 0 AND status = 'planned'
-        AND due_at IS NOT NULL AND due_at < ?
+        AND due_at IS NOT NULL AND strftime('%Y-%m-%dT%H:%M:%fZ', due_at) < ?
     `).get(businessId, nowIso)?.n ?? 0);
 
     const upcoming = db.prepare(`
       SELECT id, type, status, title, due_at, customer_id, lead_id, deal_id, assigned_user_id
       FROM activities
       WHERE business_id = ? AND archived = 0 AND status = 'planned'
-        AND due_at IS NOT NULL AND due_at >= ?
-      ORDER BY due_at ASC, id ASC
+        AND due_at IS NOT NULL AND strftime('%Y-%m-%dT%H:%M:%fZ', due_at) >= ?
+      ORDER BY strftime('%Y-%m-%dT%H:%M:%fZ', due_at) ASC, id ASC
       LIMIT 10
     `).all(businessId, nowIso);
 

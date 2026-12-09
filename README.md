@@ -15,6 +15,17 @@ A full-stack business management platform.
 - Users and permissions
 - Backup and restore
 
+
+## Status at end of Phase 3 (2026-12-08)
+
+Implemented: authentication and CSRF, business profile, customers,
+contacts, leads, deals, activities and follow-ups, real CRM dashboard.
+
+Not implemented: products, inventory, sales, invoices, payments, expenses,
+reports, AI assistant, automation, user admin UI, backup/restore.
+
+Schema version remains 3. No paid services used.
+
 ## Development principles
 
 - Strict Free Mode

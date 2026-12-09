@@ -224,6 +224,170 @@ describe('Activity management API', () => {
     db.exec('DROP TRIGGER synthetic_activity_audit_failure');
   });
 
+  it('rejects an activity with no customer whose linked lead and deal resolve to different customers', async () => {
+    const { agent, csrf } = await login(); await configure(agent, csrf);
+    const cA = await customer(agent, csrf, 'Indirect Customer A');
+    const cB = await customer(agent, csrf, 'Indirect Customer B');
+    const leadOnA = await lead(agent, csrf, cA);
+    const dealOnB = await deal(agent, csrf, cB);
+    expect((await create(agent, csrf, {
+      type: 'task', title: 'Indirect mismatch',
+      lead_id: leadOnA, deal_id: dealOnB
+    })).status).toBe(400);
+    const dealOnA = await deal(agent, csrf, cA);
+    expect((await create(agent, csrf, {
+      type: 'task', title: 'Indirect match',
+      lead_id: leadOnA, deal_id: dealOnA
+    })).status).toBe(201);
+  });
+
+  it('rejects an activity whose deal carries a conflicting linked lead', async () => {
+    const { agent, csrf } = await login(); await configure(agent, csrf);
+    const cA = await customer(agent, csrf, 'DealLead A');
+    const cB = await customer(agent, csrf, 'DealLead B');
+    const leadOnA = await lead(agent, csrf, cA);
+    const leadOnB = await lead(agent, csrf, cB);
+    const dealOnB = await deal(agent, csrf, cB);
+    expect((await agent.put(`/api/deals/${dealOnB}`)
+      .set('Origin', origin).set('x-csrf-token', csrf)
+      .send({ lead_id: leadOnB })).status).toBe(200);
+    expect((await create(agent, csrf, {
+      type: 'task', title: 'Indirect via deal lead mismatch',
+      lead_id: leadOnA, deal_id: dealOnB
+    })).status).toBe(400);
+  });
+
+  it('refuses a lead customer change that would orphan an activity linked only through a deal', async () => {
+    const { agent, csrf } = await login(); await configure(agent, csrf);
+    const cA = await customer(agent, csrf, 'LeadUpdate A');
+    const cB = await customer(agent, csrf, 'LeadUpdate B');
+    const leadOnA = await lead(agent, csrf, cA);
+    const dealOnA = await deal(agent, csrf, undefined);
+    expect((await agent.put(`/api/deals/${dealOnA}`)
+      .set('Origin', origin).set('x-csrf-token', csrf)
+      .send({ lead_id: leadOnA })).status).toBe(200);
+    const act = await agent.post('/api/activities').set('Origin', origin).set('x-csrf-token', csrf).send({
+      type: 'task', title: 'Deal-only activity with explicit customer',
+      customer_id: cA, deal_id: dealOnA
+    });
+    expect(act.status).toBe(201);
+    expect((await agent.put(`/api/leads/${leadOnA}`)
+      .set('Origin', origin).set('x-csrf-token', csrf)
+      .send({ customer_id: cB })).status).toBe(409);
+  });
+
+  it('allows a lead customer change when only a deal-only activity exists and it has no explicit customer', async () => {
+    const { agent, csrf } = await login(); await configure(agent, csrf);
+    const cA = await customer(agent, csrf, 'Valid2 A');
+    const cB = await customer(agent, csrf, 'Valid2 B');
+    const leadOnA = await lead(agent, csrf, cA);
+    const dealOnA = await deal(agent, csrf, undefined);
+    expect((await agent.put(`/api/deals/${dealOnA}`)
+      .set('Origin', origin).set('x-csrf-token', csrf)
+      .send({ lead_id: leadOnA })).status).toBe(200);
+    const act = await agent.post('/api/activities').set('Origin', origin).set('x-csrf-token', csrf).send({
+      type: 'task', title: 'Deal-only activity with no explicit customer',
+      deal_id: dealOnA
+    });
+    expect(act.status).toBe(201);
+    expect((await agent.put(`/api/leads/${leadOnA}`)
+      .set('Origin', origin).set('x-csrf-token', csrf)
+      .send({ customer_id: cB })).status).toBe(200);
+  });
+
+  it('refuses a lead customer change that would conflict with a deal independently linked to the same activity', async () => {
+    const { agent, csrf } = await login(); await configure(agent, csrf);
+    const cA = await customer(agent, csrf, 'Indep A');
+    const cB = await customer(agent, csrf, 'Indep B');
+    const leadOnA = await lead(agent, csrf, cA);
+    // Both deal and lead start on customer A.
+    const dealOnA = await deal(agent, csrf, cA);
+    const act = await agent.post('/api/activities').set('Origin', origin).set('x-csrf-token', csrf).send({
+      type: 'task', title: 'Lead + independent deal activity',
+      lead_id: leadOnA, deal_id: dealOnA
+    });
+    expect(act.status).toBe(201);
+    // Attempting to change the lead's customer to B would leave the
+    // activity with {A from deal, B from lead}; must 409.
+    expect((await agent.put(`/api/leads/${leadOnA}`)
+      .set('Origin', origin).set('x-csrf-token', csrf)
+      .send({ customer_id: cB })).status).toBe(409);
+  });
+
+  it('refuses a lead customer change when an archived activity would become inconsistent', async () => {
+    const { agent, csrf } = await login(); await configure(agent, csrf);
+    const cA = await customer(agent, csrf, 'Archived Guard A');
+    const cB = await customer(agent, csrf, 'Archived Guard B');
+    const leadOnA = await lead(agent, csrf, cA);
+    const created = await agent.post('/api/activities').set('Origin', origin).set('x-csrf-token', csrf).send({
+      type: 'task', title: 'Archived guard activity',
+      customer_id: cA, lead_id: leadOnA
+    });
+    expect(created.status).toBe(201);
+    expect((await agent.post(`/api/activities/${created.body.id}/archive`)
+      .set('Origin', origin).set('x-csrf-token', csrf)
+      .send({})).status).toBe(200);
+    expect((await agent.put(`/api/leads/${leadOnA}`)
+      .set('Origin', origin).set('x-csrf-token', csrf)
+      .send({ customer_id: cB })).status).toBe(409);
+  });
+
+  it('canonicalizes due_at on create and update', async () => {
+    const { agent, csrf } = await login(); await configure(agent, csrf);
+    const cid = await customer(agent, csrf);
+    const created = await agent.post('/api/activities').set('Origin', origin).set('x-csrf-token', csrf).send({
+      type: 'task', title: 'Canonical create', customer_id: cid,
+      due_at: '2026-06-01T12:00:00Z'
+    });
+    expect(created.status).toBe(201);
+    const createdDetail = await agent.get(`/api/activities/${created.body.id}`);
+    expect(createdDetail.body.due_at).toBe('2026-06-01T12:00:00.000Z');
+    expect((await agent.put(`/api/activities/${created.body.id}`)
+      .set('Origin', origin).set('x-csrf-token', csrf)
+      .send({ due_at: '2026-06-02T08:30:00Z' })).status).toBe(200);
+    const updatedDetail = await agent.get(`/api/activities/${created.body.id}`);
+    expect(updatedDetail.body.due_at).toBe('2026-06-02T08:30:00.000Z');
+  });
+
+  it('orders and filters legacy mixed-precision due_at in activities list and dashboard', async () => {
+    const { agent, csrf } = await login(); await configure(agent, csrf);
+    const cid = await customer(agent, csrf);
+    const businessRow = db.prepare('SELECT id FROM businesses LIMIT 1').get() as { id: string };
+    const businessId = businessRow.id;
+    const nowIso = new Date().toISOString();
+    db.prepare(`INSERT INTO activities
+      (id, business_id, customer_id, type, status, title, due_at, archived, created_at, updated_at)
+      VALUES ('00000000-0000-4000-8000-0000000009a1', ?, ?, 'task', 'planned', 'Legacy no-millis', '2020-01-01T12:00:00Z', 0, ?, ?)`)
+      .run(businessId, cid, nowIso, nowIso);
+    db.prepare(`INSERT INTO activities
+      (id, business_id, customer_id, type, status, title, due_at, archived, created_at, updated_at)
+      VALUES ('00000000-0000-4000-8000-0000000009a2', ?, ?, 'task', 'planned', 'Legacy with-millis', '2020-01-01T12:00:00.001Z', 0, ?, ?)`)
+      .run(businessId, cid, nowIso, nowIso);
+    const future = new Date(Date.now() + 86_400_000);
+    const futureIso = future.toISOString().replace(/\.\d{3}Z$/, 'Z');
+    db.prepare(`INSERT INTO activities
+      (id, business_id, customer_id, type, status, title, due_at, archived, created_at, updated_at)
+      VALUES ('00000000-0000-4000-8000-0000000009a3', ?, ?, 'task', 'planned', 'Legacy future no-millis', ?, 0, ?, ?)`)
+      .run(businessId, cid, futureIso, nowIso, nowIso);
+
+    const overdue = await agent.get('/api/activities?overdue=1');
+    expect(overdue.status).toBe(200);
+    const overdueTitles = overdue.body.activities.map((a: { title: string }) => a.title);
+    expect(overdueTitles).toContain('Legacy no-millis');
+    expect(overdueTitles).toContain('Legacy with-millis');
+    expect(overdueTitles.indexOf('Legacy no-millis')).toBeLessThan(overdueTitles.indexOf('Legacy with-millis'));
+
+    const all = await agent.get('/api/activities?limit=100');
+    const allTitles = all.body.activities.map((a: { title: string }) => a.title);
+    expect(allTitles.indexOf('Legacy no-millis')).toBeLessThan(allTitles.indexOf('Legacy with-millis'));
+
+    const dash = await agent.get('/api/dashboard');
+    expect(dash.status).toBe(200);
+    const upcomingTitles = dash.body.upcomingFollowUps.map((a: { title: string }) => a.title);
+    expect(upcomingTitles).toContain('Legacy future no-millis');
+    expect(dash.body.activities.overdue).toBeGreaterThanOrEqual(2);
+  });
+
   it('rejects unknown query keys and malformed IDs', async () => {
     const { agent } = await login();
     expect((await agent.get('/api/activities?bogus=1')).status).toBe(400);
