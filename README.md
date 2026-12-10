@@ -1,13 +1,32 @@
 # Sales & CRM System
 
 A local-first, full-stack business management platform for managing
-customer relationships, sales operations, inventory and financial records.
+customer relationships, sales pipelines, inventory, invoicing,
+financial reporting and business operations.
+
+**Developed by Yahye**
+
+![Development](https://img.shields.io/badge/Development-Complete-success)
+![Validation](https://img.shields.io/badge/Validation-387%2F387-success)
+![TypeScript](https://img.shields.io/badge/TypeScript-React-blue)
+![Database](https://img.shields.io/badge/Database-SQLite-blue)
+
+![Dashboard](docs/portfolio/screenshots/01-dashboard-light.png)
+
+## Video Demonstration
+
+[Watch or download the narrated Full HD demo](docs/portfolio/sales-crm-demo.mp4)
+
+- Duration: 88 seconds
+- Resolution: 1920 x 1080
+- Professional English narration
+- Synthetic demonstration data
 
 ## Project status
 
 - All seven planned implementation batches completed.
 - Application database schema: V9.
-- Latest full regression run: 384/384 checks passed.
+- Latest full regression run: 387/387 checks passed.
 - Local-first architecture with no mandatory paid APIs.
 
 ## Features
@@ -28,6 +47,53 @@ customer relationships, sales operations, inventory and financial records.
 - Responsive desktop and mobile interfaces.
 - Light and dark themes.
 
+
+## Application Screenshots
+
+### Dashboard - Dark Mode
+
+![Dashboard - Dark Mode](docs/portfolio/screenshots/02-dashboard-dark.png)
+
+### Customer Management
+
+![Customer Management](docs/portfolio/screenshots/03-customers.png)
+
+### Lead Management
+
+![Lead Management](docs/portfolio/screenshots/04-leads.png)
+
+### Interactive Sales Pipeline
+
+![Interactive Sales Pipeline](docs/portfolio/screenshots/05-deals-kanban.png)
+
+### Product Catalog
+
+![Product Catalog](docs/portfolio/screenshots/06-products.png)
+
+### Inventory Management
+
+![Inventory Management](docs/portfolio/screenshots/07-inventory.png)
+
+### Invoice Management
+
+![Invoice Management](docs/portfolio/screenshots/08-invoices.png)
+
+### Financial Analytics
+
+![Financial Analytics](docs/portfolio/screenshots/09-financial-reports.png)
+
+### Tasks and Reminders
+
+![Tasks and Reminders](docs/portfolio/screenshots/10-tasks.png)
+
+### Administration
+
+![Administration](docs/portfolio/screenshots/11-settings.png)
+
+### Responsive Mobile Interface
+
+<img src="docs/portfolio/screenshots/12-mobile-dashboard.png" alt="Responsive Mobile Interface" width="320">
+
 ## Technology stack
 
 | Layer | Technology |
@@ -43,14 +109,22 @@ customer relationships, sales operations, inventory and financial records.
 
 ## Architecture
 
-Browser UI -> Express API -> SQLite database
+```mermaid
+flowchart TD
+    A[React Interface] --> B[Express API]
+    B --> C[Authentication and Authorization]
+    C --> D[Business Services]
+    D --> E[(SQLite Database)]
+    D --> F[Financial and Inventory Operations]
+    D --> G[Audit and Backup Services]
+    D --> H[Optional Local AI Assistant]
+    H --> I[Local Ollama Endpoint]
+```
 
-The frontend communicates with the authenticated backend API.
-Business records, financial transactions and audit events are
-persisted locally.
+The application uses authenticated API access,
+business-scoped records and transactional database operations.
 
-The optional AI assistant uses a fixed loopback Ollama endpoint
-and is disabled by default.
+Local AI is disabled by default.
 
 ## Getting started
 
@@ -88,8 +162,8 @@ Latest full regression results:
 | Check | Result |
 |---|---|
 | Automated tests | 247/247 |
-| Browser checks | 137/137 |
-| Combined checks | 384/384 |
+| Browser checks | 140/140 |
+| Combined checks | 387/387 |
 | Typecheck | PASS |
 | Lint | PASS |
 | Production frontend build | PASS |
@@ -97,9 +171,9 @@ Latest full regression results:
 ## Performance
 
 Route-level code splitting reduced the main JavaScript bundle
-from 906.01 kB to 287.03 kB, approximately 68.3%.
+from 906.01 kB to 284.68 kB, approximately 68.6%.
 
-The latest measured main bundle is 88.28 kB compressed.
+The latest measured main bundle is 88.51 kB compressed.
 
 ## Security
 
@@ -122,6 +196,7 @@ The latest measured main bundle is 88.28 kB compressed.
   performance has not been qualified.
 - Backup staging is tested, but full server restart recovery
   has not yet been independently verified.
+- A dedicated backup rename failure regression test is outstanding.
 - The filesystem and SQLite audit log do not share a single
   crash-atomic transaction.
 - A V7 to V9 migration passed on a temporary database copy.
@@ -139,4 +214,8 @@ The latest measured main bundle is 88.28 kB compressed.
 Database files, credentials, environment secrets and private
 customer records must never be committed to the repository.
 
+Portfolio screenshots and video use synthetic demonstration data.
+
 Development follows a strict zero-additional-cost policy.
+
+**Author: Yahye**
