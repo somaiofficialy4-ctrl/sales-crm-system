@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { Routes, Route, Navigate, NavLink } from 'react-router-dom';
 
 import Dashboard from './pages/Dashboard';
+import CashRegister from './pages/CashRegister';
+import CashReports from './pages/CashReports';
 import FinancialDocuments from './pages/FinancialDocuments';
 import BusinessProfile from './pages/BusinessProfile';
 import Customers from './pages/Customers';
@@ -27,10 +29,7 @@ const modules = [
   'Customers',
   'Contacts',
   'Deals',
-  'Payments',
-  'Expenses',
   'Tasks',
-  'Reports',
   'Settings'
 ];
 
@@ -217,6 +216,14 @@ export default function App() {
           <NavLink to="/sales" className={({ isActive }) => `block rounded-lg px-4 py-3 ${isActive ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}>Sales</NavLink>
           <NavLink to="/invoices" className={({ isActive }) => `block rounded-lg px-4 py-3 ${isActive ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}>Invoices</NavLink>
 
+          {(user.role === 'admin' || user.role === 'manager') && (
+            <>
+              <NavLink to="/payments" className={({ isActive }) => `block rounded-lg px-4 py-3 ${isActive ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}>Payments</NavLink>
+              <NavLink to="/expenses" className={({ isActive }) => `block rounded-lg px-4 py-3 ${isActive ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}>Expenses</NavLink>
+              <NavLink to="/reports" className={({ isActive }) => `block rounded-lg px-4 py-3 ${isActive ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}>Reports</NavLink>
+            </>
+          )}
+
           <div className="grid grid-cols-2 md:grid-cols-1 gap-1">
             {modules.map(module => (
               <div
@@ -272,6 +279,9 @@ export default function App() {
             <Route path="/products" element={<Products user={user} />} />
             <Route path="/sales" element={<FinancialDocuments key="sales" user={user} />} />
             <Route path="/invoices" element={<FinancialDocuments key="invoices" user={user} invoice />} />
+            <Route path="/payments" element={<CashRegister key="payments" user={user} payment />} />
+            <Route path="/expenses" element={<CashRegister key="expenses" user={user} />} />
+            <Route path="/reports" element={<CashReports user={user} />} />
             <Route path="/inventory" element={<Inventory user={user} />} />
             <Route path="/product-categories" element={<ProductCategories user={user} />} />
             <Route path="*" element={<Navigate to="/" replace />} />

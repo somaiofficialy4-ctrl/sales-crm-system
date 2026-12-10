@@ -31,6 +31,9 @@ type Document = Totals & {
   business_email?: string | null;
   business_phone?: string | null;
   business_address?: string | null;
+  paid_minor?: number | null;
+  outstanding_minor?: number | null;
+  payment_status?: 'unpaid' | 'partial' | 'paid' | null;
   issue_date?: string;
   due_date?: string;
 };
@@ -418,6 +421,7 @@ function DocumentView({ record, invoice }: { record: Details; invoice: boolean }
       </div>
       <div>
         <p className="font-semibold capitalize">{record.status}</p>
+        {record.payment_status && <p>{({ unpaid: 'Unpaid', partial: 'Partially paid', paid: 'Fully paid' })[record.payment_status]}</p>}
         {invoice && <><p>Issue date {record.issue_date}</p><p>Due date {record.due_date}</p></>}
       </div>
     </header>
@@ -449,6 +453,10 @@ function DocumentView({ record, invoice }: { record: Details; invoice: boolean }
       <dt>Discounts</dt><dd className="text-right">{amount(record.discount_minor)}</dd>
       <dt>Taxes</dt><dd className="text-right">{amount(record.tax_minor)}</dd>
       <dt className="font-bold">Total ({record.currency})</dt><dd className="text-right font-bold">{amount(record.total_minor)}</dd>
+      {record.paid_minor != null && record.outstanding_minor != null && <>
+        <dt>Recorded payments</dt><dd className="text-right">{amount(record.paid_minor)}</dd>
+        <dt>Outstanding</dt><dd className="text-right">{amount(record.outstanding_minor)}</dd>
+      </>}
     </dl>
   </article>;
 }

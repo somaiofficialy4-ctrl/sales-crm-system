@@ -2,7 +2,7 @@
 
 ## Current status
 
-Batch 05 is complete at baseline `181edc1` with uncommitted implementation and documentation. See the final entry below.
+Batch 06 implementation and validation complete at baseline `53c641c`; checkpoint commit pending. See the final entry below.
 
 ## Historical status — Batch 03B.1
 
@@ -519,3 +519,26 @@ This supersedes all earlier next-action instructions.
 - Strict Free Mode: USD 0.00 additional cost.
 - No Codex usage during manual integrity fixes.
 - Next batch: Batch 06 — Payments, Expenses and Reports.
+
+## Batch 06 checkpoint — 2026-12-10
+
+- Status: INCOMPLETE. 06A–06E code and six 06F integration regressions are in the local working tree. See [Batch 06](BATCH-06.md).
+- Verified: synthetic in-memory migration reaches V8. Final typecheck passed.
+- Blocker: two ESLint runs rejected the CSV control-character regex in `src/server/reports-cash.ts` with `Unexpected control character(s) in regular expression: \x00, \x1f (no-control-regex)`. The second run was started before the first result was reviewed. No further attempt after the repeated failure.
+- Next action: manually change the CSV prefix handling while keeping neutralization intact, run focused finance regressions, add browser coverage, and run all final checks.
+- Pending: lint, executed integration checks including V8 rollback/preservation and the ledger mismatch guard, browser coverage, full regressions, build and final diff verification.
+- Production database untouched. USD 0.00. No dependencies, commit, push, deploy or Batch 07 work.
+
+
+## Batch 06 final validation — 2026-12-10
+
+- Implementation and validation complete.
+- Previous incomplete checkpoint superseded.
+- Database schema V8.
+- Automated: 242/242 PASS.
+- Browser: 133/133 PASS.
+- Combined: 375/375 PASS.
+- Typecheck, lint and production build passed.
+- Additional spending: USD 0.00.
+- Production database untouched.
+- Next: commit Batch 06, then Batch 07.

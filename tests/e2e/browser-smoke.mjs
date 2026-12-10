@@ -2576,10 +2576,261 @@ try {
       .getByText('Synthetic Batch 05 Buyer', { exact: true }).waitFor();
     await page.goto(base);
     const finance = page.getByRole('region', { name: 'Sales and invoices overview' });
+    const cashOverview = finance.getByRole('region', {
+      name: 'Payments and expenses overview',
+      exact: true
+    });
+
+    await cashOverview.waitFor();
+
     const totals = finance.getByText('29.40 USD', { exact: true });
-    await totals.nth(1).waitFor();
-    assert.equal(await totals.count(), 2);
+    await totals.nth(2).waitFor();
+    assert.equal(await totals.count(), 3);
+
+    const outstanding = cashOverview.locator('dl > div').filter({
+      has: page.getByText('Outstanding invoice balances', { exact: true })
+    });
+
+    assert.equal(
+      (await outstanding.locator('dd').innerText()).trim(),
+      '29.40 USD'
+    );
+
+    for (const label of [
+      'Recorded payments after reversals',
+      'Recorded expenses after reversals'
+    ]) {
+      const metric = cashOverview.locator('dl > div').filter({
+        has: page.getByText(label, { exact: true })
+      });
+
+      assert.equal(
+        (await metric.locator('dd').innerText()).trim(),
+        '0.00 USD'
+      );
+    }
     pass('Invoice search and status filters and separate dashboard totals');
+  }
+
+
+  // Batch 06 payments, expenses and reporting workflow.
+  {
+    const navigation = page.getByRole('navigation', {
+      name: 'Application navigation'
+    });
+
+    await navigation.getByRole('link', {
+      name: 'Payments', exact: true
+    }).click();
+
+    await page.getByRole('button', {
+      name: 'Record payment', exact: true
+    }).click();
+
+    const invoice = page.getByLabel('Issued invoice', { exact: true });
+    const option = invoice.locator('option').filter({
+      hasText: 'Synthetic Batch 05 Buyer'
+    });
+
+    await option.waitFor({ state: 'attached' });
+    const invoiceId = await option.getAttribute('value');
+    assert.ok(invoiceId);
+
+    await invoice.selectOption(invoiceId);
+    await page.getByLabel('Amount', { exact: true }).fill('10.00');
+    await page.getByLabel('Reference', { exact: true }).fill('BROWSER-06-PARTIAL');
+
+    await checkLayout(320, 640);
+
+    await page.getByRole('button', {
+      name: 'Save payment', exact: true
+    }).click();
+
+    await page.getByText('Payment recorded.', { exact: true }).waitFor();
+
+    async function verifyInvoice(status, paid, outstanding) {
+      const response = await page.request.get(base + '/api/invoices/' + invoiceId);
+      assert.equal(response.status(), 200);
+      const record = await response.json();
+      assert.equal(record.payment_status, status);
+      assert.equal(record.paid_minor, paid);
+      assert.equal(record.outstanding_minor, outstanding);
+    }
+
+    await verifyInvoice('partial', 1000, 1940);
+    pass('Batch 06 records a partial payment on mobile');
+
+    await page.getByRole('button', {
+      name: 'Record payment', exact: true
+    }).click();
+
+    await page.getByLabel('Issued invoice', {
+      exact: true
+    }).selectOption(invoiceId);
+
+    await page.getByLabel('Amount', { exact: true }).fill('19.40');
+    await page.getByLabel('Reference', { exact: true }).fill('BROWSER-06-FINAL');
+
+    await page.getByRole('button', {
+      name: 'Save payment', exact: true
+    }).click();
+
+    await page.getByText('Payment recorded.', { exact: true }).waitFor();
+    await verifyInvoice('paid', 2940, 0);
+
+    pass('Batch 06 full payment settles the invoice');
+
+    const paymentDetail = page.getByRole('region', {
+      name: 'payment details', exact: true
+    });
+
+    await paymentDetail.getByText('BROWSER-06-FINAL', {
+      exact: true
+    }).waitFor();
+
+    await paymentDetail.getByLabel('Reversal reason', {
+      exact: true
+    }).fill('Synthetic payment reversal');
+
+    page.once('dialog', dialog => dialog.accept());
+
+    await paymentDetail.getByRole('button', {
+      name: 'Reverse payment', exact: true
+    }).click();
+
+    await page.getByText('Payment reversed.', { exact: true }).waitFor();
+    await verifyInvoice('partial', 1000, 1940);
+
+    pass('Batch 06 payment reversal restores outstanding balance');
+
+    await navigation.getByRole('link', {
+      name: 'Expenses', exact: true
+    }).click();
+
+    await page.getByRole('button', {
+      name: 'Expense categories', exact: true
+    }).click();
+
+    const categories = page.getByRole('region', {
+      name: 'Manage expense categories'
+    });
+
+    await categories.getByLabel('Category name', {
+      exact: true
+    }).fill('Synthetic Office Expenses');
+
+    await categories.getByRole('button', {
+      name: 'Add category', exact: true
+    }).click();
+
+    await page.getByText('Expense category saved.', {
+      exact: true
+    }).waitFor();
+
+    await categories.getByText('Synthetic Office Expenses', {
+      exact: true
+    }).waitFor();
+
+    pass('Batch 06 creates an expense category');
+
+    await page.getByRole('button', {
+      name: 'Record expense', exact: true
+    }).click();
+
+    await page.getByLabel('Expense category', {
+      exact: true
+    }).selectOption({ label: 'Synthetic Office Expenses' });
+
+    await page.getByLabel('Currency', { exact: true }).selectOption('USD');
+    await page.getByLabel('Amount', { exact: true }).fill('3.00');
+    await page.getByLabel('Description', { exact: true }).fill('Synthetic Batch 06 expense');
+
+    await checkLayout(320, 640);
+
+    await page.getByRole('button', {
+      name: 'Save expense', exact: true
+    }).click();
+
+    await page.getByText('Expense recorded.', { exact: true }).waitFor();
+
+    const expenseDetail = page.getByRole('region', {
+      name: 'expense details', exact: true
+    });
+
+    await expenseDetail.getByText('Synthetic Batch 06 expense', {
+      exact: true
+    }).waitFor();
+
+    pass('Batch 06 records an expense on mobile');
+
+    await expenseDetail.getByLabel('Reversal reason', {
+      exact: true
+    }).fill('Synthetic expense reversal');
+
+    page.once('dialog', dialog => dialog.accept());
+
+    await expenseDetail.getByRole('button', {
+      name: 'Reverse expense', exact: true
+    }).click();
+
+    await page.getByText('Expense reversed.', { exact: true }).waitFor();
+
+    await expenseDetail.getByText('Synthetic expense reversal', {
+      exact: false
+    }).waitFor();
+
+    pass('Batch 06 expense reversal preserves history');
+
+    await navigation.getByRole('link', {
+      name: 'Reports', exact: true
+    }).click();
+
+    const report = page.getByRole('region', {
+      name: 'USD report', exact: true
+    });
+
+    await report.waitFor();
+
+    for (const [label, value] of [
+      ['Payments received', '29.40 USD'],
+      ['Payment reversals', '19.40 USD'],
+      ['Outstanding invoices', '19.40 USD'],
+      ['Expenses recorded', '3.00 USD'],
+      ['Expense reversals', '3.00 USD'],
+      ['Net recorded cash flow', '10.00 USD']
+    ]) {
+      const metric = report.locator('dl > div').filter({
+        has: page.getByText(label, { exact: true })
+      });
+
+      assert.equal(
+        (await metric.locator('dd').innerText()).trim(),
+        value
+      );
+    }
+
+    await checkLayout(320, 640);
+    await checkLayout(390, 844);
+    await checkLayout(1366, 768);
+
+    pass('Batch 06 reports exact cash flow and responsive layout');
+
+    const exportLink = page.getByRole('link', {
+      name: 'Export CSV', exact: true
+    });
+
+    const href = await exportLink.getAttribute('href');
+    assert.ok(href);
+
+    const csv = await page.request.get(base + href);
+    assert.equal(csv.status(), 200);
+    assert.match(csv.headers()['content-type'], /text\/csv/i);
+
+    const contents = await csv.text();
+    assert.ok(contents.includes('Net recorded cash flow'));
+    assert.ok(contents.includes('Synthetic Office Expenses'));
+
+    pass('Batch 06 CSV export returns financial report data');
   }
 
   await page.goto(base);
@@ -2666,9 +2917,9 @@ try {
 
   pass('No uncaught browser JavaScript errors');
 
-  assert.equal(passed, 125);
+  assert.equal(passed, 133);
 
-  console.log(`BROWSER E2E: ${passed}/125 PASS`);
+  console.log(`BROWSER E2E: ${passed}/133 PASS`);
 
   await context.close();
 

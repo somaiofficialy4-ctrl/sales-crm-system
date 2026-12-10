@@ -258,3 +258,20 @@ The dashboard reports finalized sales and issued invoices separately
 by currency. Invoices have a print stylesheet and use the browser's
 print dialog for printing or saving a PDF. Payment management remains
 outside this batch. See [Batch 05](BATCH-05.md) for the API and decisions.
+
+## Batch 06 — Payments, expenses and reports
+
+The V8 implementation adds payments, expense categories
+and expenses. Posted amounts and their historical associations are
+immutable. Reversal records preserve the original rows. SQLite
+checks payment eligibility against issued invoices and their current
+unreversed balance. An invoice with active receipts cannot be
+cancelled. Existing sale cancellation rules continue to apply.
+
+The new financial registers and reports use administrator and manager
+permissions. Issued invoice readers can see aggregate paid and
+outstanding values. Reports keep each currency separate and show
+receipts, expenses and reversals on their recorded UTC dates. Cash
+flow is computed from recorded cash movements.
+
+Implementation status and final validation are in [Batch 06](BATCH-06.md).

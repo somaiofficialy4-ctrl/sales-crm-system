@@ -64,14 +64,14 @@ function checkAmount(value: bigint) {
   return Number(value);
 }
 
-export function registerFinancialRoutes(app: Express, db: DatabaseSync, deps: Dependencies) {
-  function scope(req: Request, mode: 'read' | 'draft' | 'manage') {
+export function financialRoute(db: DatabaseSync, deps: Pick<Dependencies, 'getSession' | 'businessId'>) {
+  function scope(req: Request, mode: 'read' | 'draft' | 'manage' | 'finance') {
     const session = deps.getSession(req);
     if (!session) throw new FinancialError(401, 'Not authenticated');
-    if (mode === 'manage' && session.role !== 'admin' && session.role !== 'manager') {
+    if ((mode === 'manage' || mode === 'finance') && session.role !== 'admin' && session.role !== 'manager') {
       throw new FinancialError(403, 'Forbidden');
     }
-    if (mode !== 'read' && req.get('x-csrf-token') !== session.csrf_token) {
+    if ((mode === 'manage' || mode === 'draft') && req.get('x-csrf-token') !== session.csrf_token) {
       throw new FinancialError(403, 'Invalid CSRF token');
     }
     const business = deps.businessId();
@@ -79,14 +79,14 @@ export function registerFinancialRoutes(app: Express, db: DatabaseSync, deps: De
     return { session, business };
   }
 
-  function route(mode: 'read' | 'draft' | 'manage', run: (
+  function route(mode: 'read' | 'draft' | 'manage' | 'finance', run: (
     req: Request, res: Response, context: ReturnType<typeof scope>
-  ) => { status?: number; body: unknown }) {
+  ) => { status?: number; body: unknown; csv?: string }) {
     return (req: Request, res: Response) => {
       let writing = false;
       try {
         const context = scope(req, mode);
-        if (mode !== 'read') {
+        if (mode === 'manage' || mode === 'draft') {
           db.exec('BEGIN IMMEDIATE');
           writing = true;
           if (deps.businessId() !== context.business) throw new FinancialError(409, 'Business configuration changed');
@@ -96,7 +96,11 @@ export function registerFinancialRoutes(app: Express, db: DatabaseSync, deps: De
           db.exec('COMMIT');
           writing = false;
         }
-        res.status(result.status ?? 200).json(result.body);
+        if (result.csv !== undefined) {
+          res.attachment('financial-report.csv').type('text/csv').send(result.csv);
+        } else {
+          res.status(result.status ?? 200).json(result.body);
+        }
       } catch (error) {
         if (writing) db.exec('ROLLBACK');
         if (!(error instanceof FinancialError)) throw error;
@@ -105,6 +109,12 @@ export function registerFinancialRoutes(app: Express, db: DatabaseSync, deps: De
     };
   }
 
+  return route;
+}
+
+export function registerFinancialRoutes(app: Express, db: DatabaseSync, deps: Dependencies) {
+  const route = financialRoute(db, deps);
+
   for (const invoice of [false, true]) {
     const table = invoice ? 'invoices' : 'sales';
     const lines = invoice ? 'invoice_items' : 'sale_items';
@@ -112,7 +122,10 @@ export function registerFinancialRoutes(app: Express, db: DatabaseSync, deps: De
     const action = invoice ? 'issue' : 'finalize';
     const prefix = `/api/${table}`;
     const fields = invoice
-      ? `${projection}, sale_id, business_name, business_email, business_phone, business_address, issue_date, due_date`
+      ? `${projection}, sale_id, business_name, business_email, business_phone, business_address, issue_date, due_date,
+        (SELECT b.paid_minor FROM invoice_balances b WHERE b.id = invoices.id) AS paid_minor,
+        (SELECT b.outstanding_minor FROM invoice_balances b WHERE b.id = invoices.id) AS outstanding_minor,
+        (SELECT b.payment_status FROM invoice_balances b WHERE b.id = invoices.id) AS payment_status`
       : projection;
 
     app.get(prefix, route('read', (req, _res, { business }) => {
@@ -158,6 +171,11 @@ export function registerFinancialRoutes(app: Express, db: DatabaseSync, deps: De
         if (document.status === nextStatus) return { body: { id, status: nextStatus } };
         if (document.status !== 'draft' && !(cancelling && document.status === active)) {
           throw new FinancialError(409, 'Invalid status transition');
+        }
+        if (invoice && cancelling && db.prepare(`
+          SELECT 1 FROM payments WHERE invoice_id = ? AND business_id = ? AND reversed_at IS NULL
+        `).get(id, business)) {
+          throw new FinancialError(409, 'Reverse payments before cancelling the invoice');
         }
         if (!invoice && cancelling && db.prepare(`
           SELECT 1 FROM invoices WHERE sale_id = ? AND business_id = ? AND status <> 'cancelled'

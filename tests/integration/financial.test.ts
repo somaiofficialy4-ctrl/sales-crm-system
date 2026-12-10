@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import request from 'supertest';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../src/server/app';
 import { openDatabase } from '../../src/server/database';
 
@@ -37,6 +37,21 @@ async function fixture(db: DatabaseSync) {
   return { app, agent, post, product, customer: String(customer.body.id) };
 }
 
+async function issuedInvoice(context: Awaited<ReturnType<typeof fixture>>, date = '2020-01-15') {
+  const product = await context.product('CASH-' + randomUUID(), 2);
+  const sale = await context.post('/api/sales', {
+    request_id: randomUUID(), customer_id: context.customer, items: [{ product_id: product, quantity: 1 }]
+  });
+  expect(sale.status).toBe(201);
+  expect((await context.post(`/api/sales/${sale.body.id}/finalize`)).status).toBe(200);
+  const invoice = await context.post('/api/invoices', { sale_id: sale.body.id, issue_date: date, due_date: date });
+  expect(invoice.status).toBe(201);
+  expect((await context.post(`/api/invoices/${invoice.body.id}/issue`)).status).toBe(200);
+  return { invoice: String(invoice.body.id), sale: String(sale.body.id) };
+}
+
+const today = () => new Date().toISOString().slice(0, 10);
+
 function stock(db: DatabaseSync, id: string) {
   return db.prepare('SELECT stock_quantity FROM products WHERE id = ?').get(id)?.stock_quantity;
 }
@@ -67,7 +82,7 @@ describe('Financial records', () => {
       }
       const migrated = openDatabase(path);
       try {
-        expect(migrated.prepare('PRAGMA user_version').get()?.user_version).toBe(7);
+        expect(migrated.prepare('PRAGMA user_version').get()?.user_version).toBe(8);
         expect(migrated.prepare("SELECT name FROM businesses WHERE id = 'synthetic'").get()?.name).toBe('Preserved');
         expect(migrated.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
       } finally {
@@ -311,4 +326,231 @@ describe('Financial records', () => {
     }
   });
 
+});
+
+describe('Payments, expenses and reports', () => {
+  it('rolls back V8 on a conflicting table and preserves a real V7 sale and invoice on retry', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'sales-crm-cash-'));
+    const path = join(directory, 'synthetic.sqlite');
+    try {
+      const legacy = new DatabaseSync(path);
+      legacy.exec(readFileSync(new URL('../fixtures/schema-v5.sql', import.meta.url), 'utf8'));
+      legacy.exec('CREATE TABLE expenses (marker TEXT)');
+      legacy.close();
+
+      expect(() => openDatabase(path)).toThrow('table expenses already exists');
+      const after = new DatabaseSync(path);
+      let keys: Awaited<ReturnType<typeof issuedInvoice>>;
+      try {
+        after.exec('PRAGMA foreign_keys = ON; PRAGMA recursive_triggers = ON');
+        expect(after.prepare('PRAGMA user_version').get()?.user_version).toBe(7);
+        expect(after.prepare("SELECT 1 FROM sqlite_master WHERE name = 'payments'").get()).toBeUndefined();
+        keys = await issuedInvoice(await fixture(after));
+        after.exec('DROP TABLE expenses');
+      } finally {
+        after.close();
+      }
+      const migrated = openDatabase(path);
+      try {
+        expect(migrated.prepare('PRAGMA user_version').get()?.user_version).toBe(8);
+        expect(migrated.prepare('SELECT status FROM sales WHERE id = ?').get(keys.sale)?.status).toBe('finalized');
+        expect(migrated.prepare('SELECT status FROM invoices WHERE id = ?').get(keys.invoice)?.status).toBe('issued');
+        expect(migrated.prepare('SELECT outstanding_minor FROM invoice_balances WHERE id = ?').get(keys.invoice)?.outstanding_minor).toBe(1000);
+        expect(migrated.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+      } finally {
+        migrated.close();
+      }
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('enforces exact payment balances, concurrent payments, idempotency and cancellation restrictions', async () => {
+    const db = openDatabase(':memory:');
+    try {
+      const context = await fixture(db);
+      const { app, agent, post } = context;
+      const { invoice, sale } = await issuedInvoice(context);
+      const payment = { request_id: randomUUID(), invoice_id: invoice, amount_minor: 400,
+        currency: 'USD', entry_date: '2020-01-15', method: 'cash', reference: 'TEST-RECEIPT' };
+      const invoicePath = '/api/invoices/' + invoice;
+      const state = async () => (await agent.get(invoicePath)).body;
+      expect(await state()).toMatchObject({ payment_status: 'unpaid', outstanding_minor: 1000 });
+      expect((await request(app).get('/api/payments')).status).toBe(401);
+      expect((await agent.post('/api/payments').set('Origin', origin).send(payment)).status).toBe(403);
+      expect((await post('/api/payments', { ...payment, currency: 'EUR' })).status).toBe(400);
+      expect((await post('/api/payments', { ...payment, amount_minor: Number.MAX_SAFE_INTEGER + 1 })).status).toBe(400);
+      expect((await post('/api/payments', { ...payment, entry_date: '2020-01-14' })).status).toBe(400);
+
+      const first = await post('/api/payments', payment);
+      expect(first.status).toBe(201);
+      expect((await post('/api/payments', payment)).body.id).toBe(first.body.id);
+      expect((await post('/api/payments', { ...payment, amount_minor: 401 })).status).toBe(409);
+      expect((await post('/api/payments', { ...payment, request_id: randomUUID() })).status).toBe(409);
+      expect(await state()).toMatchObject({ payment_status: 'partial', paid_minor: 400, outstanding_minor: 600 });
+
+      const competing = await Promise.all(['ONE', 'TWO'].map(reference => post('/api/payments', {
+        ...payment, request_id: randomUUID(), amount_minor: 600, reference
+      })));
+      expect(competing.map(response => response.status).sort()).toEqual([201, 409]);
+      expect(await state()).toMatchObject({ payment_status: 'paid', paid_minor: 1000, outstanding_minor: 0 });
+      expect((await agent.get('/api/payments?search=TEST-RECEIPT&status=posted&limit=1')).body.total).toBe(1);
+      expect((await post(invoicePath + '/cancel')).status).toBe(409);
+      expect((await post(`/api/sales/${sale}/cancel`)).status).toBe(409);
+      const reason = { reason: 'Synthetic correction' };
+      const reversal = '/api/payments/' + first.body.id + '/reverse';
+      expect((await post(reversal, reason)).status).toBe(200);
+      expect((await post(reversal, reason)).status).toBe(200);
+      expect((await post(reversal, { reason: 'Different reason' })).status).toBe(409);
+      expect(await state()).toMatchObject({ payment_status: 'partial', outstanding_minor: 400 });
+
+      const other = competing.find(response => response.status === 201);
+      expect((await post('/api/payments/' + other?.body.id + '/reverse', reason)).status).toBe(200);
+      expect((await post(invoicePath + '/cancel')).status).toBe(200);
+      expect((await post(`/api/sales/${sale}/cancel`)).status).toBe(200);
+      expect((await agent.get('/api/payments?status=reversed')).body.total).toBe(2);
+      expect(() => db.exec('DELETE FROM payments')).toThrow('Posted financial entries cannot be deleted');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('rolls back ignored payment writes and ignored or failed audit events', async () => {
+    const db = openDatabase(':memory:');
+    try {
+      const context = await fixture(db);
+      const { agent, post } = context;
+      const { invoice } = await issuedInvoice(context);
+      const draft = { request_id: randomUUID(), invoice_id: invoice, amount_minor: 100,
+        currency: 'USD', entry_date: today(), method: 'bank_transfer' };
+      db.exec('CREATE TRIGGER ignore_cash BEFORE INSERT ON payments BEGIN SELECT RAISE(IGNORE); END');
+      expect((await post('/api/payments', draft)).status).toBe(500);
+      db.exec(`DROP TRIGGER ignore_cash;
+        CREATE TRIGGER ignore_cash_audit BEFORE INSERT ON audit_logs
+        WHEN NEW.event = 'payment_recorded' BEGIN SELECT RAISE(IGNORE); END`);
+      expect((await post('/api/payments', draft)).status).toBe(500);
+      expect((await agent.get('/api/payments')).body.total).toBe(0);
+      expect((await agent.get('/api/invoices/' + invoice)).body.outstanding_minor).toBe(1000);
+      db.exec('DROP TRIGGER ignore_cash_audit');
+      expect((await post('/api/payments', draft)).status).toBe(201);
+
+      const reverse = `/api/payments/${draft.request_id}/reverse`;
+      const reason = { reason: 'Synthetic correction' };
+      db.exec('CREATE TRIGGER ignore_reversal BEFORE UPDATE ON payments BEGIN SELECT RAISE(IGNORE); END');
+      expect((await post(reverse, reason)).status).toBe(500);
+      db.exec(`DROP TRIGGER ignore_reversal;
+        CREATE TRIGGER fail_reversal_audit BEFORE INSERT ON audit_logs
+        WHEN NEW.event = 'payment_reversed' BEGIN SELECT RAISE(ABORT, 'Synthetic audit failure'); END`);
+      expect((await post(reverse, reason)).status).toBe(500);
+      expect((await agent.get('/api/payments/' + draft.request_id)).body.reversed_at).toBeNull();
+      expect((await agent.get('/api/invoices/' + invoice)).body.outstanding_minor).toBe(900);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('preserves expense snapshots, separates currencies and reversal dates, and sanitizes CSV', async () => {
+    const db = openDatabase(':memory:');
+    try {
+      const context = await fixture(db);
+      const { agent, post } = context;
+      const date = '2020-01-15';
+      const { invoice } = await issuedInvoice(context, date);
+      const category = await post('/api/expense-categories', { request_id: randomUUID(), name: '=1+1' });
+      expect(category.status).toBe(201);
+      const categoryId = category.body.id;
+      const expense = { request_id: randomUUID(), category_id: categoryId, currency: 'USD',
+        amount_minor: 250, entry_date: date, method: 'cash', description: 'Synthetic supplies' };
+      expect((await post('/api/expenses', expense)).status).toBe(201);
+      expect((await post('/api/expenses', expense)).status).toBe(200);
+      expect((await post('/api/expenses', { ...expense, request_id: randomUUID(),
+        amount_minor: Number.MAX_SAFE_INTEGER, currency: 'EUR' })).status).toBe(201);
+      expect((await post('/api/expenses', { ...expense, request_id: randomUUID(),
+        amount_minor: Number.MAX_SAFE_INTEGER, currency: 'EUR' })).status).toBe(201);
+      expect((await post('/api/payments', { request_id: randomUUID(), invoice_id: invoice,
+        amount_minor: 600, currency: 'USD', method: 'cash', entry_date: date })).status).toBe(201);
+
+      const token = (await agent.get('/api/auth/me')).body.csrfToken;
+      expect((await agent.put('/api/expense-categories/' + categoryId).set('Origin', origin)
+        .set('X-CSRF-Token', token).send({ name: 'Renamed supplies' })).status).toBe(200);
+      expect((await post('/api/expense-categories/' + categoryId + '/archive')).status).toBe(200);
+      expect((await post('/api/expenses', { ...expense, request_id: randomUUID() })).status).toBe(409);
+      expect((await agent.get('/api/expenses/' + expense.request_id)).body.category_name).toBe('=1+1');
+      expect((await post(`/api/expenses/${expense.request_id}/reverse`, { reason: 'Correction after posting' })).status).toBe(200);
+
+      const query = `?start=${date}&end=${date}`;
+      const report = await agent.get('/api/reports' + query);
+      expect(report.status).toBe(200);
+      expect(report.body.currencies).toMatchObject([
+        { currency: 'EUR', totals: { expenses: (2n * BigInt(Number.MAX_SAFE_INTEGER)).toString() } },
+        { currency: 'USD', totals: { invoices: '1000', received: '600', outstanding: '400',
+          expenses: '250', expense_reversals: '0', cash_flow: '350' } }
+      ]);
+      const current = await agent.get(`/api/reports?start=${today()}&end=${today()}`);
+      expect(current.body.currencies.find((row: { currency: string }) => row.currency === 'USD').totals)
+        .toMatchObject({ sales: '1000', expenses: '0', expense_reversals: '250', cash_flow: '250' });
+      const csv = await agent.get('/api/reports/export' + query);
+      expect(csv.status).toBe(200);
+      expect(csv.headers['content-disposition']).toContain('financial-report.csv');
+      expect(csv.text).toContain(`"'=1+1"`);
+      expect(csv.text).not.toContain(',"=1+1",');
+      expect(csv.text).toContain('"Net recorded cash flow",3.50');
+      expect((await agent.get('/api/reports?start=2020-01-01&end=2024-01-01')).status).toBe(400);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('restricts cash registers and reports by role and fails closed on ambiguous businesses', async () => {
+    const db = openDatabase(':memory:');
+    try {
+      const { agent, post } = await fixture(db);
+      const report = `/api/reports?start=${today()}&end=${today()}`;
+      db.exec("UPDATE users SET role = 'sales'");
+      for (const path of ['/api/payments', '/api/expenses', '/api/expense-categories', report]) {
+        expect((await agent.get(path)).status).toBe(403);
+      }
+      expect((await post('/api/payments', {})).status).toBe(403);
+      expect((await post('/api/expenses', {})).status).toBe(403);
+      expect((await agent.get('/api/dashboard')).body.financial.cash).toBeNull();
+      db.exec("UPDATE users SET role = 'manager'");
+      expect((await agent.get(report)).status).toBe(200);
+      db.prepare('INSERT INTO businesses (id, name, created_at) VALUES (?, ?, ?)')
+        .run(randomUUID(), 'Other synthetic business', new Date().toISOString());
+      expect((await agent.get(report)).status).toBe(500);
+      expect((await post('/api/expenses', {})).status).toBe(500);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('keeps stock and the sale draft intact when the inventory ledger balance is inconsistent', async () => {
+    const db = openDatabase(':memory:');
+    try {
+      const { agent, post, product, customer } = await fixture(db);
+      const id = await product('MISMATCH', 3);
+      const sale = await post('/api/sales', { request_id: randomUUID(), customer_id: customer,
+        items: [{ product_id: id, quantity: 1 }] });
+      expect(sale.status).toBe(201);
+      const path = '/api/sales/' + sale.body.id;
+      const prepare = db.prepare.bind(db);
+      const spy = vi.spyOn(db, 'prepare').mockImplementation(sql => {
+        const statement = prepare(sql);
+        if (sql.includes('SELECT ledger_seq, quantity_after FROM inventory_movements')) {
+          vi.spyOn(statement, 'get').mockReturnValue({ ledger_seq: 1, quantity_after: 2 });
+        }
+        return statement;
+      });
+      try {
+        expect((await post(path + '/finalize')).status).toBe(500);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(stock(db, id)).toBe(3);
+      expect(db.prepare('SELECT COUNT(*) AS total FROM inventory_movements').get()?.total).toBe(1);
+      expect((await agent.get(path)).body.status).toBe('draft');
+    } finally {
+      db.close();
+    }
+  });
 });

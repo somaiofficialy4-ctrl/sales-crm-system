@@ -10,6 +10,8 @@ import type { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import helmet from 'helmet';
 import { FinancialError, registerFinancialRoutes } from './routes-financial';
+import { registerCashRoutes } from './routes-cash';
+import { cashDashboard } from './reports-cash';
 import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 
@@ -96,11 +98,12 @@ export function createApp(db: DatabaseSync) {
   });
 
   function audit(userId: string, event: string) {
-    db.prepare(`
+    const result = db.prepare(`
       INSERT INTO audit_logs
         (user_id, event, created_at)
       VALUES (?, ?, ?)
     `).run(userId, event, new Date().toISOString());
+    if (result.changes !== 1) throw new Error('Audit event insert failed');
   }
 
   function getSession(req: Request) {
@@ -1516,7 +1519,8 @@ export function createApp(db: DatabaseSync) {
   // precision above 2^53. Reading per-row integers and summing in BigInt
   // avoids both failure modes.
   app.get('/api/dashboard', (req, res) => {
-    if (!getSession(req)) { res.status(401).json({ error: 'Not authenticated' }); return; }
+    const session = getSession(req);
+    if (!session) { res.status(401).json({ error: 'Not authenticated' }); return; }
     const business = db.prepare('SELECT id FROM businesses LIMIT 1').get();
     if (!business) { res.status(400).json({ error: 'Business not configured' }); return; }
     const businessId = business.id as string;
@@ -1689,7 +1693,10 @@ export function createApp(db: DatabaseSync) {
       customers: { active: activeCustomers, activeContacts },
       leads: { total: totalLeads, byStatus: leadsByStatus },
       deals: { total: totalDeals, byStatus: dealsByStatus },
-      financial,
+      financial: {
+        ...financial,
+        cash: session.role === 'sales' ? null : cashDashboard(db, businessId)
+      },
       pipeline: { byCurrency: pipelineByCurrency, wonByCurrency },
       activities: {
         total: totalActivities,
@@ -2853,6 +2860,8 @@ export function createApp(db: DatabaseSync) {
       });
     }
   });
+
+  registerCashRoutes(app, db, { getSession, businessId: inventoryBusinessId, audit });
 
   // Fallback for unknown API routes
   app.use('/api', (_req, res) => {

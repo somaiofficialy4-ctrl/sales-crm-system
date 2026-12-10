@@ -44,7 +44,9 @@ type DashboardData = {
   customers: { active: number; activeContacts: number };
   leads: { total: number; byStatus: NamedCount };
   deals: { total: number; byStatus: NamedCount };
-  financial: { sales: MoneyBucket[]; invoices: MoneyBucket[] };
+  financial: { sales: MoneyBucket[]; invoices: MoneyBucket[];
+    cash: { currency: string; receipts: string; expenses: string; outstanding: string }[] | null
+  };
   pipeline: { byCurrency: MoneyBucket[]; wonByCurrency: MoneyBucket[] };
   activities: { total: number; byStatus: NamedCount; overdue: number };
   upcomingFollowUps: ActivityRow[];
@@ -179,7 +181,17 @@ export default function Dashboard() {
               : <p className="text-sm text-slate-500">No {section.name.toLowerCase()}.</p>}
           </div>)}
         </div>
-        <p className="text-sm text-slate-500">Payments are tracked separately when payment management is available.</p>
+        {data.financial.cash && <section aria-label="Payments and expenses overview" className="space-y-2">
+          <h4 className="font-semibold">Payments and expenses</h4>
+          {data.financial.cash.length === 0 && <p className="text-sm text-slate-500">No payments, expenses or issued invoice balances.</p>}
+          <div className="grid gap-2 sm:grid-cols-2">
+            {data.financial.cash.map(row => <dl className={cardClass + ' space-y-1 break-all'} key={row.currency}>
+              <div><dt>Recorded payments after reversals</dt><dd className="font-semibold">{row.receipts} {row.currency}</dd></div>
+              <div><dt>Recorded expenses after reversals</dt><dd className="font-semibold">{row.expenses} {row.currency}</dd></div>
+              <div><dt>Outstanding invoice balances</dt><dd className="font-semibold">{row.outstanding} {row.currency}</dd></div>
+            </dl>)}
+          </div>
+        </section>}
       </section>
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4" aria-label="Key indicators">
