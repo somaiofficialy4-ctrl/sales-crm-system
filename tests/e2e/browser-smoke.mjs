@@ -1357,6 +1357,558 @@ try {
     );
   }
 
+
+  // Batch 04B inventory browser checks.
+
+  await page.goto(base + '/product-categories');
+
+  await page.getByRole('heading', {
+    name: 'Categories', exact: true
+  }).waitFor();
+
+  pass('Categories page navigation');
+
+  await page.getByRole('button', {
+    name: 'Add category', exact: true
+  }).click();
+
+  await page.getByLabel('Name', { exact: true })
+    .fill('Inventory Browser Category');
+
+  await page.getByLabel('Description', { exact: true })
+    .fill('Synthetic browser category');
+
+  await page.getByRole('button', {
+    name: 'Create category', exact: true
+  }).click();
+
+  await page.getByText('Record created successfully.', {
+    exact: true
+  }).waitFor();
+
+  const categoryRow = page.getByRole('row').filter({
+    hasText: 'Inventory Browser Category'
+  });
+
+  await categoryRow.waitFor();
+
+  pass('Category creation through browser');
+
+  await categoryRow.getByRole('button', {
+    name: 'Edit', exact: true
+  }).click();
+
+  try {
+    await page.getByRole('heading', {
+      name: 'Edit category', exact: true
+    }).waitFor({ timeout: 5000 });
+
+    await page.locator('#inventory-description')
+      .fill('Updated synthetic category');
+  } catch (error) {
+    console.error('=== EDIT FAILURE DIAGNOSTICS ===');
+    console.error('URL:', page.url());
+    console.error('Page errors:', pageErrors);
+    console.error('Visible page:', await page.locator('main').innerText());
+    console.error('Description fields:',
+      await page.locator('#inventory-description').count());
+    throw error;
+  }
+
+  await page.getByRole('button', {
+    name: 'Save changes', exact: true
+  }).click();
+
+  await categoryRow.getByText('Updated synthetic category', {
+    exact: true
+  }).waitFor();
+
+  pass('Category editing through browser');
+
+  await page.goto(base + '/products');
+
+  await page.getByRole('heading', {
+    name: 'Products', exact: true
+  }).waitFor();
+
+  pass('Products page navigation');
+
+  await page.getByRole('button', {
+    name: 'Add product', exact: true
+  }).click();
+
+  await page.getByLabel('Name', { exact: true })
+    .fill('Inventory Browser Product');
+
+  await page.getByLabel('SKU', { exact: true })
+    .fill('BROWSER-04B-001');
+
+  await page.getByLabel('Category', { exact: true })
+    .selectOption({ label: 'Inventory Browser Category' });
+
+  await page.getByLabel('Currency', { exact: true })
+    .selectOption('USD');
+
+  await page.getByLabel('Selling price (USD)', { exact: true })
+    .fill('125.50');
+
+  await page.getByLabel('Cost price (USD)', { exact: true })
+    .fill('80.25');
+
+  await page.getByLabel('Low-stock threshold', { exact: true })
+    .fill('5');
+
+  await page.getByRole('button', {
+    name: 'Create product', exact: true
+  }).click();
+
+  await page.getByText('Record created successfully.', {
+    exact: true
+  }).waitFor();
+
+  await page.getByLabel('Search products', { exact: true })
+    .fill('BROWSER-04B-001');
+
+  const productRow = page.getByRole('row').filter({
+    hasText: 'BROWSER-04B-001'
+  });
+
+  await productRow.waitFor();
+
+  pass('Product creation through browser');
+
+  assert.match(await productRow.innerText(), /125[.,]50/);
+
+  await productRow.getByText('Low stock', {
+    exact: true
+  }).waitFor();
+
+  pass('Product price and low-stock display');
+
+  await productRow.getByRole('button', {
+    name: 'View', exact: true
+  }).click();
+
+  const details = page.getByRole('region', {
+    name: 'Record details'
+  });
+
+  await details.waitFor();
+
+  assert.match(await details.innerText(), /80[.,]25/);
+
+  await details.getByRole('button', {
+    name: 'Close details', exact: true
+  }).click();
+
+  pass('Product details and internal cost');
+
+  await productRow.getByRole('button', {
+    name: 'Edit', exact: true
+  }).click();
+
+  await page.getByLabel('Selling price (USD)', { exact: true })
+    .fill('150.75');
+
+  await page.getByRole('button', {
+    name: 'Save changes', exact: true
+  }).click();
+
+  await page.getByText('Record updated successfully.', {
+    exact: true
+  }).waitFor();
+
+  await page.getByLabel('Search products', { exact: true })
+    .fill('BROWSER-04B-001');
+
+  await productRow.waitFor();
+
+  assert.match(await productRow.innerText(), /150[.,]75/);
+
+  pass('Product editing and monetary precision');
+
+  // Batch 04B inventory role checks.
+
+  for (const role of ['sales', 'manager']) {
+    const inventoryContext = await browser.newContext({
+      viewport: { width: 1366, height: 768 }
+    });
+
+    try {
+      const rolePage = await inventoryContext.newPage();
+      rolePage.setDefaultTimeout(15000);
+
+      rolePage.on('pageerror', error => {
+        pageErrors.push(error.message);
+      });
+
+      await rolePage.goto(base);
+      await rolePage.waitForURL('**/login');
+
+      await rolePage.getByLabel('Email').fill(
+        `browser-${role}@example.test`
+      );
+
+      await rolePage.getByLabel('Password').fill(password);
+
+      await rolePage.getByRole('button', {
+        name: 'Sign In'
+      }).click();
+
+      await rolePage.getByRole('heading', {
+        name: 'Dashboard', exact: true
+      }).waitFor();
+
+      await rolePage.goto(base + '/products');
+
+      const roleProduct = rolePage.getByRole('row').filter({
+        hasText: 'BROWSER-04B-001'
+      });
+
+      await roleProduct.waitFor();
+
+      const canManage = role === 'manager';
+
+      for (const action of ['Edit', 'Archive']) {
+        assert.equal(await roleProduct.getByRole('button', {
+          name: action, exact: true
+        }).count(), canManage ? 1 : 0);
+      }
+
+      assert.equal(await rolePage.getByRole('button', {
+        name: 'Add product', exact: true
+      }).count(), canManage ? 1 : 0);
+
+      await roleProduct.getByRole('button', {
+        name: 'View', exact: true
+      }).click();
+
+      const roleDetails = rolePage.getByRole('region', {
+        name: 'Record details'
+      });
+
+      await roleDetails.waitFor();
+
+      assert.equal(await roleDetails.getByText('Cost price', {
+        exact: true
+      }).count(), canManage ? 1 : 0);
+
+      if (canManage) {
+        assert.match(await roleDetails.innerText(), /80[.,]25/);
+      } else {
+        assert.doesNotMatch(await roleDetails.innerText(), /80[.,]25/);
+      }
+
+      pass(`${role} product permissions and cost visibility`);
+
+      await rolePage.goto(base + '/product-categories');
+
+      const roleCategory = rolePage.getByRole('row').filter({
+        hasText: 'Inventory Browser Category'
+      });
+
+      await roleCategory.waitFor();
+
+      assert.equal(await rolePage.getByRole('button', {
+        name: 'Add category', exact: true
+      }).count(), canManage ? 1 : 0);
+
+      for (const action of ['Edit', 'Archive']) {
+        assert.equal(await roleCategory.getByRole('button', {
+          name: action, exact: true
+        }).count(), canManage ? 1 : 0);
+      }
+
+      pass(`${role} category permissions`);
+
+    } finally {
+      await inventoryContext.close();
+    }
+  }
+
+
+
+  await page.getByLabel('Filter by category', { exact: true })
+    .selectOption({ label: 'Inventory Browser Category' });
+
+  await productRow.waitFor();
+
+  await page.getByLabel('Stock availability', { exact: true })
+    .selectOption('1');
+
+  await productRow.waitFor();
+
+  await page.getByLabel('Stock availability', { exact: true })
+    .selectOption('0');
+
+  await page.getByRole('heading', {
+    name: 'No products found', exact: true
+  }).waitFor();
+
+  await page.getByLabel('Stock availability', { exact: true })
+    .selectOption('all');
+
+  await productRow.waitFor();
+
+  pass('Product category and stock filters');
+
+  page.once('dialog', dialog => dialog.accept());
+
+  await productRow.getByRole('button', {
+    name: 'Archive', exact: true
+  }).click();
+
+  await page.getByText(
+    'Record archived successfully. It is now read-only.',
+    { exact: true }
+  ).waitFor();
+
+  await page.getByRole('button', {
+    name: 'Archived', exact: true
+  }).click();
+
+  await productRow.waitFor();
+
+  assert.equal(await productRow.getByRole('button', {
+    name: 'Edit', exact: true
+  }).count(), 0);
+
+  assert.equal(await productRow.getByRole('button', {
+    name: 'Archive', exact: true
+  }).count(), 0);
+
+  pass('Product archive and read-only protection');
+
+  await page.goto(base + '/product-categories');
+
+  await page.getByLabel('Search categories', { exact: true })
+    .fill('Inventory Browser Category');
+
+  await categoryRow.waitFor();
+
+  page.once('dialog', dialog => dialog.accept());
+
+  await categoryRow.getByRole('button', {
+    name: 'Archive', exact: true
+  }).click();
+
+  await page.getByText(
+    'Record archived successfully. It is now read-only.',
+    { exact: true }
+  ).waitFor();
+
+  await page.getByRole('button', {
+    name: 'Archived', exact: true
+  }).click();
+
+  await categoryRow.waitFor();
+
+  assert.equal(await categoryRow.getByRole('button', {
+    name: 'Edit', exact: true
+  }).count(), 0);
+
+  pass('Category archive and read-only protection');
+
+  await page.goto(base + '/products');
+
+  await page.getByRole('button', {
+    name: 'Archived', exact: true
+  }).click();
+
+  await page.getByLabel('Search products', { exact: true })
+    .fill('BROWSER-04B-001');
+
+  await productRow.waitFor();
+
+  await productRow.getByText(
+    'Inventory Browser Category (archived)',
+    { exact: true }
+  ).waitFor();
+
+  await checkLayout(1366, 768);
+  await checkLayout(390, 844);
+  await checkLayout(320, 640);
+
+  pass('Historical category visibility and responsive products layout');
+
+  // Batch 04B pagination and recovery.
+
+  await page.setViewportSize({
+    width: 1366, height: 768
+  });
+
+  const inventoryAuth = await page.request.get(
+    base + '/api/auth/me'
+  );
+
+  assert.equal(inventoryAuth.status(), 200);
+
+  const inventoryCsrf = (await inventoryAuth.json()).csrfToken;
+  assert.ok(inventoryCsrf);
+
+  for (const module of [
+    {
+      path: '/products',
+      title: 'products',
+      prefix: 'Pagination Inventory Product'
+    },
+    {
+      path: '/product-categories',
+      title: 'categories',
+      prefix: 'Pagination Inventory Category'
+    }
+  ]) {
+    for (let i = 1; i <= 21; i++) {
+      const suffix = String(i).padStart(2, '0');
+
+      const data = module.title === 'products'
+        ? {
+            name: `${module.prefix} ${suffix}`,
+            sku: `PAGE-04B-${suffix}`,
+            currency: 'USD',
+            price_minor: 10000,
+            cost_minor: 5000
+          }
+        : {
+            name: `${module.prefix} ${suffix}`
+          };
+
+      const response = await page.request.post(
+        base + '/api' + module.path,
+        {
+          headers: {
+            Origin: base,
+            'X-CSRF-Token': inventoryCsrf
+          },
+          data
+        }
+      );
+
+      assert.equal(response.status(), 201);
+    }
+
+    await page.goto(base + module.path);
+
+    const search = page.locator('#inventory-search');
+    await search.fill(module.prefix);
+
+    const rows = page.getByRole('row').filter({
+      hasText: module.prefix
+    });
+
+    const next = page.getByRole('button', {
+      name: 'Next', exact: true
+    });
+
+    const previous = page.getByRole('button', {
+      name: 'Previous', exact: true
+    });
+
+    await page.getByText(
+      'Page 1 of 2 · 21 matching records',
+      { exact: true }
+    ).waitFor();
+
+    await rows.nth(19).waitFor();
+    await rows.nth(20).waitFor({ state: 'hidden' });
+    assert.equal(await rows.count(), 20);
+    assert.equal(await previous.isDisabled(), true);
+
+    await next.click();
+
+    await page.getByText(
+      'Page 2 of 2 · 21 matching records',
+      { exact: true }
+    ).waitFor();
+
+    await rows.nth(0).waitFor();
+    await rows.nth(1).waitFor({ state: 'hidden' });
+    assert.equal(await rows.count(), 1);
+    assert.equal(await next.isDisabled(), true);
+
+    await previous.click();
+
+    await page.getByText(
+      'Page 1 of 2 · 21 matching records',
+      { exact: true }
+    ).waitFor();
+
+    await rows.nth(19).waitFor();
+    await rows.nth(20).waitFor({ state: 'hidden' });
+    assert.equal(await rows.count(), 20);
+
+    pass(`${module.title} pagination and boundaries`);
+
+    await next.click();
+
+    await page.getByText(
+      'Page 2 of 2 · 21 matching records',
+      { exact: true }
+    ).waitFor();
+
+    await search.fill(`${module.prefix} 01`);
+
+    await page.getByText(
+      'Page 1 of 1 · 1 matching records',
+      { exact: true }
+    ).waitFor();
+
+    await rows.nth(0).waitFor();
+    await rows.nth(1).waitFor({ state: 'hidden' });
+    assert.equal(await rows.count(), 1);
+    assert.equal(await previous.isDisabled(), true);
+    assert.equal(await next.isDisabled(), true);
+
+    pass(`${module.title} search resets pagination`);
+
+    const pattern = `**/api${module.path}?*`;
+
+    const failDirectory = async route => {
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          error: 'Synthetic directory failure'
+        })
+      });
+    };
+
+    await page.route(pattern, failDirectory);
+
+    try {
+      await search.fill(module.prefix);
+
+      await page.getByText(
+        `Unable to load ${module.title}. Please try again.`,
+        { exact: true }
+      ).waitFor();
+
+      assert.equal(await rows.count(), 0);
+
+    } finally {
+      await page.unroute(pattern, failDirectory);
+    }
+
+    await page.getByRole('button', {
+      name: 'Retry', exact: true
+    }).click();
+
+    await page.getByText(
+      'Page 1 of 2 · 21 matching records',
+      { exact: true }
+    ).waitFor();
+
+    await rows.nth(19).waitFor();
+    await rows.nth(20).waitFor({ state: 'hidden' });
+    assert.equal(await rows.count(), 20);
+
+    pass(`${module.title} directory failure and retry`);
+  }
+
+
+
+  await page.goto(base);
+
   await checkLayout(1366, 768);
 
   pass('Desktop layout without horizontal overflow');
@@ -1439,9 +1991,9 @@ try {
 
   pass('No uncaught browser JavaScript errors');
 
-  assert.equal(passed, 82);
+  assert.equal(passed, 104);
 
-  console.log(`BROWSER E2E: ${passed}/82 PASS`);
+  console.log(`BROWSER E2E: ${passed}/104 PASS`);
 
   await context.close();
 

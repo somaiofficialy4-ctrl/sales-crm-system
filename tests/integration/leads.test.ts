@@ -153,7 +153,7 @@ describe('Lead management API', () => {
     expect((await agent.get('/api/leads?archived=0')).body.total).toBe(2);
   });
 
-  it('isolates lead reads and writes to configured business', async () => {
+  it('rejects lead access when business configuration is ambiguous', async () => {
     const { agent, csrf } = await login(); await configure(agent, csrf);
     const businessId = String(db.prepare('SELECT id FROM businesses LIMIT 1').get()?.id);
     db.prepare('INSERT INTO businesses (id, name, created_at) VALUES (?, ?, ?)').run('other-business', 'Other Synthetic', new Date().toISOString());
@@ -162,15 +162,15 @@ describe('Lead management API', () => {
       VALUES (?, 'other-business', 'Isolated synthetic lead', 'new', 0, ?, ?)`)
       .run(otherLead, new Date().toISOString(), new Date().toISOString());
     expect(businessId).not.toBe('other-business');
-    expect((await agent.get(`/api/leads/${otherLead}`)).status).toBe(404);
-    expect((await agent.get('/api/leads')).body.leads.map((row: { id: string }) => row.id)).not.toContain(otherLead);
-    expect((await agent.put(`/api/leads/${otherLead}`).set('Origin', origin).set('x-csrf-token', csrf).send({ title: 'tamper' })).status).toBe(404);
-    expect((await agent.post(`/api/leads/${otherLead}/archive`).set('Origin', origin).set('x-csrf-token', csrf).send({})).status).toBe(404);
+    expect((await agent.get(`/api/leads/${otherLead}`)).status).toBe(500);
+    expect((await agent.get('/api/leads')).status).toBe(500);
+    expect((await agent.put(`/api/leads/${otherLead}`).set('Origin', origin).set('x-csrf-token', csrf).send({ title: 'tamper' })).status).toBe(500);
+    expect((await agent.post(`/api/leads/${otherLead}/archive`).set('Origin', origin).set('x-csrf-token', csrf).send({})).status).toBe(500);
     expect(db.prepare('SELECT title FROM leads WHERE id = ?').get(otherLead)?.title).toBe('Isolated synthetic lead');
     const otherCustomerId = '00000000-0000-4000-8000-000000000124';
     db.prepare(`INSERT INTO customers (id, business_id, type, name, archived, created_at) VALUES (?, 'other-business', 'individual', 'Other Customer', 0, ?)`)
       .run(otherCustomerId, new Date().toISOString());
-    expect((await createLead(agent, csrf, { title: 'Cross business association', customer_id: otherCustomerId })).status).toBe(400);
+    expect((await createLead(agent, csrf, { title: 'Cross business association', customer_id: otherCustomerId })).status).toBe(500);
   });
 
   it('enforces role-specific archive permission and archived records are read-only', async () => {

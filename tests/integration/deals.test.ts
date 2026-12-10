@@ -347,7 +347,7 @@ describe('Deal management API', () => {
       .send({ customer_id: cB })).status).toBe(409);
   });
 
-  it('writes audit events atomically and isolates deals and relations by business', async () => {
+  it('writes audit events atomically and rejects ambiguous business access', async () => {
     const { agent, csrf } = await login(); await configure(agent, csrf);
     const created = await create(agent, csrf); expect(created.status).toBe(201);
     expect((await agent.put(`/api/deals/${created.body.id}`).set('Origin', origin).set('x-csrf-token', csrf).send({ status: 'won' })).status).toBe(200);
@@ -357,13 +357,18 @@ describe('Deal management API', () => {
     db.prepare("INSERT INTO businesses (id, name, created_at) VALUES ('other-business', 'Other Synthetic Business', ?)").run(new Date().toISOString());
     const foreignCustomer = '00000000-0000-4000-8000-000000000127';
     db.prepare(`INSERT INTO customers (id, business_id, type, name, archived, created_at) VALUES (?, 'other-business', 'individual', 'Foreign Customer', 0, ?)`).run(foreignCustomer, new Date().toISOString());
-    expect((await create(agent, csrf, { ...dealInput, customer_id: foreignCustomer })).status).toBe(400);
+    expect((await create(agent, csrf, { ...dealInput, customer_id: foreignCustomer })).status).toBe(500);
     const foreignDeal = '00000000-0000-4000-8000-000000000128';
     db.prepare(`INSERT INTO deals (id, business_id, title, amount_minor, currency, status, archived, created_at, updated_at)
       VALUES (?, 'other-business', 'Foreign deal', 100, 'USD', 'open', 0, ?, ?)`).run(foreignDeal, new Date().toISOString(), new Date().toISOString());
-    expect((await agent.get(`/api/deals/${foreignDeal}`)).status).toBe(404);
-    expect((await agent.put(`/api/deals/${foreignDeal}`).set('Origin', origin).set('x-csrf-token', csrf).send({ title: 'tamper' })).status).toBe(404);
-    expect((await agent.post(`/api/deals/${foreignDeal}/archive`).set('Origin', origin).set('x-csrf-token', csrf).send({})).status).toBe(404);
-    expect((await agent.get('/api/deals')).body.deals.map((row: { id: string }) => row.id)).not.toContain(foreignDeal);
+    expect((await agent.get(`/api/deals/${foreignDeal}`)).status).toBe(500);
+    expect((await agent.put(`/api/deals/${foreignDeal}`).set('Origin', origin).set('x-csrf-token', csrf).send({ title: 'tamper' })).status).toBe(500);
+    expect((await agent.post(`/api/deals/${foreignDeal}/archive`).set('Origin', origin).set('x-csrf-token', csrf).send({})).status).toBe(500);
+    expect((await agent.get('/api/deals')).status).toBe(500);
+    expect(db.prepare(
+      'SELECT title, archived FROM deals WHERE id = ?'
+    ).get(foreignDeal)).toMatchObject({
+      title: 'Foreign deal', archived: 0
+    });
   });
 });

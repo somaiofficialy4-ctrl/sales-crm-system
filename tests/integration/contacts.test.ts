@@ -158,7 +158,7 @@ describe('Contact management endpoints', () => {
     expect(events).toEqual(['contact_created']);
   });
 
-  it('isolates contact reads and mutations from contacts in another business', async () => {
+  it('rejects contact access when business configuration is ambiguous', async () => {
     const { agent, csrf } = await login();
     const customerId = await setupData(agent, csrf);
     db.prepare(`INSERT INTO businesses (id, name, created_at)
@@ -173,16 +173,14 @@ describe('Contact management endpoints', () => {
       VALUES (?, ?, ?, 0, ?)
     `).run(missingId, 'other-customer', 'Isolated Contact', new Date().toISOString());
 
-    expect((await agent.get(`/api/contacts/${missingId}`)).status).toBe(404);
-    expect((await agent.get('/api/contacts')).body.contacts.map((row: { id: string }) => row.id))
-      .not.toContain(missingId);
-    expect((await agent.get('/api/contacts?customerId=00000000-0000-4000-8000-000000000001')).body.contacts)
-      .toHaveLength(0);
-    expect((await agent.put(`/api/contacts/${missingId}`).set('Origin', origin).set('x-csrf-token', csrf).send({ name: 'Tampered' })).status).toBe(404);
-    expect((await agent.post(`/api/contacts/${missingId}/archive`).set('Origin', origin).set('x-csrf-token', csrf).send({})).status).toBe(404);
+    expect((await agent.get(`/api/contacts/${missingId}`)).status).toBe(500);
+    expect((await agent.get('/api/contacts')).status).toBe(500);
+    expect((await agent.get('/api/contacts?customerId=00000000-0000-4000-8000-000000000001')).status).toBe(500);
+    expect((await agent.put(`/api/contacts/${missingId}`).set('Origin', origin).set('x-csrf-token', csrf).send({ name: 'Tampered' })).status).toBe(500);
+    expect((await agent.post(`/api/contacts/${missingId}/archive`).set('Origin', origin).set('x-csrf-token', csrf).send({})).status).toBe(500);
     expect(db.prepare('SELECT name, archived FROM contacts WHERE id = ?').get(missingId))
       .toMatchObject({ name: 'Isolated Contact', archived: 0 });
-    expect((await agent.get(`/api/contacts?customerId=${customerId}`)).body.contacts).toHaveLength(0);
+    expect((await agent.get(`/api/contacts?customerId=${customerId}`)).status).toBe(500);
   });
 
   it('supports customer associations beyond the first 100 customers', async () => {

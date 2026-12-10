@@ -204,7 +204,7 @@ describe('Dashboard API', () => {
     expect(r.body.recentActivities[0].created_at >= r.body.recentActivities[4].created_at).toBe(true);
   });
 
-  it('isolates dashboard data between businesses', async () => {
+  it('rejects dashboard access when business configuration is ambiguous', async () => {
     const { agent, csrf } = await login(); await configure(agent, csrf);
     const cid = await customer(agent, csrf, 'Owned customer');
     await deal(agent, csrf, { title: 'Owned deal', customer_id: cid, status: 'open', amount_minor: 100, currency: 'USD' });
@@ -221,9 +221,9 @@ describe('Dashboard API', () => {
       .run(foreignDeal, foreignCustomer, new Date().toISOString(), new Date().toISOString());
 
     const r = await agent.get('/api/dashboard');
-    expect(r.body.customers.active).toBe(1);
-    expect(r.body.deals.total).toBe(1);
-    const usd = r.body.pipeline.byCurrency.find((b: { currency: string }) => b.currency === 'USD');
-    expect(usd.total_minor).toBe(100);
+    expect(r.status).toBe(500);
+    expect(r.body).toEqual({
+      error: 'Invalid single-business configuration'
+    });
   });
 });

@@ -1,7 +1,7 @@
 # Batch 04 — Products and Inventory
 
-Status: IN PROGRESS. 04A-1, 04A-2 and 04A-3 implementation
-and validation complete. 04B, 04C and 04D pending.
+Status: IN PROGRESS. 04A and 04B implementation and validation
+complete. 04C and 04D pending.
 
 ## Roadmap
 
@@ -49,10 +49,29 @@ guards, historical V5 fixture, migration rollback and security tests.
 Full automated and existing browser regression passed.
 Product/category/inventory browser tests are deferred to 04B–04D.
 
-### 04B / 04C / 04D (pending)
+### 04B — Products and Categories Management (COMPLETE)
 
-Product/category API and frontend; inventory API, low-stock alerts and
-dashboard; full security review and Phase 4 documentation.
+- Authenticated product and category management APIs.
+- Responsive directories, create/edit forms, filters and pagination.
+- Role permissions, internal cost protection and archive safeguards.
+- Transactional audit logging and explicit safe rowid allocation.
+- Centralized fail-closed single-business validation.
+- Automated tests: 204/204 PASS.
+- Browser E2E: 104/104 PASS.
+- See docs/BATCH-04B-RESULT.md.
+
+### 04C — Inventory Management (NEXT)
+
+- Stock movement API and immutable movement history.
+- Transactional stock-in, stock-out and adjustment operations.
+- Server-controlled balances, actor identity and ledger sequence.
+- Inventory frontend, low-stock alerts and dashboard integration.
+- Integration and browser regression tests.
+
+### 04D — Final Security Audit (PENDING)
+
+- Full Phase 4 security and consistency review.
+- Regression testing and final documentation.
 
 ## Strict constraints
 

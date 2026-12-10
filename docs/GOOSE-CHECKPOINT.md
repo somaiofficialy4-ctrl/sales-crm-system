@@ -423,3 +423,30 @@ Status: IMPLEMENTATION AND VALIDATION COMPLETE.
 
 Begin Batch 04B: Products and Categories Management.
 This supersedes all earlier next-action instructions.
+
+
+## Batch 04B — Final checkpoint
+
+Date: 2026-12-10
+Status: IMPLEMENTATION AND VALIDATION COMPLETE.
+
+- Products and Categories APIs and frontend complete.
+- Centralized single-business security protection implemented.
+- Product currency and transaction rollback safeguards verified.
+- Pagination synchronization issue corrected.
+- Automated tests: 204/204 PASS across 17 files.
+- Browser E2E: 104/104 PASS in two consecutive post-fix runs.
+- Combined distinct checks: 308/308 PASS.
+- Typecheck, lint, build and diff check: PASS.
+- Build: 513 ms.
+- Startup: 888 ms and 887 ms.
+- Schema V6 unchanged.
+- No new dependencies or production database migration.
+- Strict Free Mode: USD 0.00.
+- See docs/BATCH-04B-RESULT.md for scope and limitations.
+
+### Exact next action
+
+Review and manually commit Batch 04B.
+Then begin Batch 04C: Inventory Management.
+This supersedes all earlier next-action instructions.

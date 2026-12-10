@@ -221,7 +221,7 @@ describe('Customer management endpoints', () => {
     expect(db.prepare('SELECT COUNT(*) AS count FROM customers WHERE id = ?').get(created.body.id)?.count).toBe(1);
   });
 
-  it('isolates customer detail and mutations to the configured business', async () => {
+  it('rejects customer access when business configuration is ambiguous', async () => {
     const { agent, csrf } = await login();
     await configureBusiness(agent, csrf);
     db.prepare(`INSERT INTO businesses (id, name, created_at)
@@ -233,12 +233,11 @@ describe('Customer management endpoints', () => {
     `).run('00000000-0000-4000-8000-000000000002', 'other-business', 'individual', 'Isolated Customer', new Date().toISOString());
 
     const otherCustomerId = '00000000-0000-4000-8000-000000000002';
-    expect((await agent.get(`/api/customers/${otherCustomerId}`)).status).toBe(404);
-    expect((await agent.get('/api/customers')).body.customers.map((row: { id: string }) => row.id))
-      .not.toContain(otherCustomerId);
+    expect((await agent.get(`/api/customers/${otherCustomerId}`)).status).toBe(500);
+    expect((await agent.get('/api/customers')).status).toBe(500);
     const body = { ...validCustomer, name: 'Unauthorized update' };
-    expect((await agent.put(`/api/customers/${otherCustomerId}`).set('Origin', origin).set('x-csrf-token', csrf).send(body)).status).toBe(404);
-    expect((await agent.post(`/api/customers/${otherCustomerId}/archive`).set('Origin', origin).set('x-csrf-token', csrf).send({})).status).toBe(404);
+    expect((await agent.put(`/api/customers/${otherCustomerId}`).set('Origin', origin).set('x-csrf-token', csrf).send(body)).status).toBe(500);
+    expect((await agent.post(`/api/customers/${otherCustomerId}/archive`).set('Origin', origin).set('x-csrf-token', csrf).send({})).status).toBe(500);
     expect(db.prepare('SELECT name, archived FROM customers WHERE id = ?').get(otherCustomerId))
       .toMatchObject({ name: 'Isolated Customer', archived: 0 });
   });

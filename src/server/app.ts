@@ -319,6 +319,30 @@ export function createApp(db: DatabaseSync) {
     res.json({ authorized: true });
   });
 
+  // Centralized single-business protection.
+  // Never select an arbitrary business from an ambiguous database.
+  app.use('/api', (req, res, next) => {
+    const session = getSession(req);
+
+    if (!session) {
+      next();
+      return;
+    }
+
+    const businesses = db.prepare(
+      'SELECT id FROM businesses LIMIT 2'
+    ).all();
+
+    if (businesses.length > 1) {
+      res.status(500).json({
+        error: 'Invalid single-business configuration'
+      });
+      return;
+    }
+
+    next();
+  });
+
   // Business Management Endpoints
 
   const businessSchema = z.object({
@@ -1640,6 +1664,788 @@ export function createApp(db: DatabaseSync) {
       recentActivities: recent,
       generatedAt: nowIso
     });
+  });
+
+
+  // Product Categories Management (Batch 04B-1A)
+
+  const categorySchema = z.object({
+    name: z.string().trim().min(1).max(255),
+    description: z.string().trim().max(2000).nullable().optional()
+  }).strict();
+
+  const categoryUpdateSchema = categorySchema.partial()
+    .refine(value => Object.keys(value).length > 0);
+
+  const categoryListSchema = z.object({
+    search: z.string().trim().max(255).default(''),
+    archived: z.enum(['0', '1']).default('0'),
+    page: z.string().regex(/^[1-9]\d*$/)
+      .transform(Number)
+      .pipe(z.number().int().min(1).max(Number.MAX_SAFE_INTEGER))
+      .optional().default(1),
+    limit: z.string().regex(/^[1-9]\d*$/)
+      .transform(Number)
+      .pipe(z.number().int().min(1).max(100))
+      .optional().default(20)
+  }).strict();
+
+  const categoryIdSchema = z.string().uuid();
+
+  function inventoryBusinessId(): string | undefined {
+    const rows = db.prepare(
+      'SELECT id FROM businesses LIMIT 2'
+    ).all();
+
+    if (rows.length > 1) {
+      throw new Error('Ambiguous single-business configuration');
+    }
+
+    return rows.length === 1
+      ? String(rows[0]?.id)
+      : undefined;
+  }
+
+  function inventoryMutationSession(req: Request, res: Response) {
+    const session = getSession(req);
+    if (!session) {
+      res.status(401).json({ error: 'Not authenticated' });
+      return undefined;
+    }
+    if (session.role !== 'admin' && session.role !== 'manager') {
+      res.status(403).json({ error: 'Forbidden' });
+      return undefined;
+    }
+    if (req.get('x-csrf-token') !== session.csrf_token) {
+      res.status(403).json({ error: 'Invalid CSRF token' });
+      return undefined;
+    }
+    return session;
+  }
+
+  // Called only inside BEGIN IMMEDIATE.
+  // Explicit positive rowids avoid the historical -1 sentinel conflict.
+  function nextInventoryRowid(table: 'product_categories' | 'products'): bigint {
+    const statement = db.prepare(`
+      SELECT rowid AS rid
+      FROM ${table}
+      WHERE rowid > 0
+      ORDER BY rowid DESC
+      LIMIT 1
+    `);
+    statement.setReadBigInts(true);
+    const highest = statement.get()?.rid as bigint | undefined;
+    const max = 9223372036854775807n;
+
+    if (highest === undefined) return 1n;
+    if (highest < max) return highest + 1n;
+
+    // A historical maximum rowid must not cause overflow.
+    const gap = db.prepare(`
+      SELECT CASE
+        WHEN NOT EXISTS (
+          SELECT 1 FROM ${table} WHERE rowid = 1
+        ) THEN 1
+        ELSE (
+          SELECT a.rowid + 1
+          FROM ${table} a
+          WHERE a.rowid >= 1
+            AND a.rowid < 9223372036854775807
+            AND NOT EXISTS (
+              SELECT 1 FROM ${table} b
+              WHERE b.rowid = a.rowid + 1
+            )
+          ORDER BY a.rowid
+          LIMIT 1
+        )
+      END AS rid
+    `);
+    gap.setReadBigInts(true);
+    const available = gap.get()?.rid;
+    if (typeof available !== 'bigint' || available <= 0n) {
+      throw new Error('Inventory rowid allocation exhausted');
+    }
+    return available;
+  }
+
+  app.get('/api/product-categories', (req, res) => {
+    if (!getSession(req)) {
+      res.status(401).json({ error: 'Not authenticated' });
+      return;
+    }
+
+    const parsed = categoryListSchema.safeParse(req.query);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid category query' });
+      return;
+    }
+
+    const businessId = inventoryBusinessId();
+    if (!businessId) {
+      res.status(400).json({ error: 'Business not configured' });
+      return;
+    }
+
+    const { search, archived, page, limit } = parsed.data;
+    const pattern = `%${search.replace(/[\\%_]/g, '\\$&')}%`;
+    const filter = `
+      business_id = ? AND archived = ?
+      AND (
+        name LIKE ? ESCAPE '\\'
+        OR COALESCE(description, '') LIKE ? ESCAPE '\\'
+      )
+    `;
+
+    const total = Number(db.prepare(`
+      SELECT COUNT(*) AS total
+      FROM product_categories WHERE ${filter}
+    `).get(businessId, archived, pattern, pattern)?.total ?? 0);
+
+    const pageCount = Math.max(1, Math.ceil(total / limit));
+    const currentPage = Math.min(page, pageCount);
+
+    const categories = db.prepare(`
+      SELECT id, business_id, name, description,
+             archived, created_at, updated_at
+      FROM product_categories
+      WHERE ${filter}
+      ORDER BY name COLLATE NOCASE ASC, id ASC
+      LIMIT ? OFFSET ?
+    `).all(
+      businessId, archived, pattern, pattern,
+      limit, (currentPage - 1) * limit
+    );
+
+    res.json({
+      categories, page: currentPage, limit, total, pageCount
+    });
+  });
+
+  app.get('/api/product-categories/:id', (req, res) => {
+    if (!getSession(req)) {
+      res.status(401).json({ error: 'Not authenticated' });
+      return;
+    }
+
+    const parsedId = categoryIdSchema.safeParse(req.params.id);
+    if (!parsedId.success) {
+      res.status(400).json({ error: 'Invalid category ID' });
+      return;
+    }
+
+    const businessId = inventoryBusinessId();
+    if (!businessId) {
+      res.status(400).json({ error: 'Business not configured' });
+      return;
+    }
+
+    const row = db.prepare(`
+      SELECT id, business_id, name, description,
+             archived, created_at, updated_at
+      FROM product_categories
+      WHERE id = ? AND business_id = ?
+    `).get(parsedId.data, businessId);
+
+    if (!row) {
+      res.status(404).json({ error: 'Category not found' });
+      return;
+    }
+    res.json(row);
+  });
+
+  app.post('/api/product-categories', (req, res) => {
+    const session = inventoryMutationSession(req, res);
+    if (!session) return;
+
+    const parsed = categorySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid category data' });
+      return;
+    }
+
+    const { name, description } = parsed.data;
+    const id = randomUUID();
+    const now = new Date().toISOString();
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const businessId = inventoryBusinessId();
+      if (!businessId) {
+        db.exec('ROLLBACK');
+        res.status(400).json({ error: 'Business not configured' });
+        return;
+      }
+
+      const duplicate = db.prepare(`
+        SELECT id FROM product_categories
+        WHERE business_id = ? AND name = ? COLLATE NOCASE
+      `).get(businessId, name);
+
+      if (duplicate) {
+        db.exec('ROLLBACK');
+        res.status(409).json({ error: 'Category name already exists' });
+        return;
+      }
+
+      db.prepare(`
+        INSERT INTO product_categories
+          (rowid, id, business_id, name, description,
+           archived, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, 0, ?, ?)
+      `).run(
+        nextInventoryRowid('product_categories'), id, businessId,
+        name, description ?? null, now, now
+      );
+
+      audit(session.id, 'product_category_created');
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+
+    res.status(201).json({ id });
+  });
+
+  app.put('/api/product-categories/:id', (req, res) => {
+    const session = inventoryMutationSession(req, res);
+    if (!session) return;
+
+    const parsedId = categoryIdSchema.safeParse(req.params.id);
+    const parsed = categoryUpdateSchema.safeParse(req.body);
+
+    if (!parsedId.success || !parsed.success) {
+      res.status(400).json({ error: 'Invalid category update' });
+      return;
+    }
+
+    const id = parsedId.data;
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const businessId = inventoryBusinessId();
+      if (!businessId) {
+        db.exec('ROLLBACK');
+        res.status(400).json({ error: 'Business not configured' });
+        return;
+      }
+
+      const existing = db.prepare(`
+        SELECT name, description, archived
+        FROM product_categories
+        WHERE id = ? AND business_id = ?
+      `).get(id, businessId);
+
+      if (!existing) {
+        db.exec('ROLLBACK');
+        res.status(404).json({ error: 'Category not found' });
+        return;
+      }
+
+      if (existing.archived) {
+        db.exec('ROLLBACK');
+        res.status(409).json({ error: 'Category is archived' });
+        return;
+      }
+
+      const name = parsed.data.name ?? String(existing.name);
+      const description = parsed.data.description === undefined
+        ? existing.description
+        : parsed.data.description;
+
+      const duplicate = db.prepare(`
+        SELECT id FROM product_categories
+        WHERE business_id = ?
+          AND name = ? COLLATE NOCASE
+          AND id <> ?
+      `).get(businessId, name, id);
+
+      if (duplicate) {
+        db.exec('ROLLBACK');
+        res.status(409).json({ error: 'Category name already exists' });
+        return;
+      }
+
+      db.prepare(`
+        UPDATE product_categories
+        SET name = ?, description = ?, updated_at = ?
+        WHERE id = ? AND business_id = ?
+      `).run(
+        name, description, new Date().toISOString(),
+        id, businessId
+      );
+
+      audit(session.id, 'product_category_updated');
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+
+    res.json({ message: 'Category updated' });
+  });
+
+  app.post('/api/product-categories/:id/archive', (req, res) => {
+    const session = inventoryMutationSession(req, res);
+    if (!session) return;
+
+    const parsedId = categoryIdSchema.safeParse(req.params.id);
+    if (!parsedId.success ||
+        !z.object({}).strict().safeParse(req.body).success) {
+      res.status(400).json({ error: 'Invalid archive request' });
+      return;
+    }
+
+    const id = parsedId.data;
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const businessId = inventoryBusinessId();
+      if (!businessId) {
+        db.exec('ROLLBACK');
+        res.status(400).json({ error: 'Business not configured' });
+        return;
+      }
+
+      const existing = db.prepare(`
+        SELECT archived FROM product_categories
+        WHERE id = ? AND business_id = ?
+      `).get(id, businessId);
+
+      if (!existing) {
+        db.exec('ROLLBACK');
+        res.status(404).json({ error: 'Category not found' });
+        return;
+      }
+
+      if (existing.archived) {
+        db.exec('ROLLBACK');
+        res.status(409).json({ error: 'Category already archived' });
+        return;
+      }
+
+      db.prepare(`
+        UPDATE product_categories
+        SET archived = 1, updated_at = ?
+        WHERE id = ? AND business_id = ?
+      `).run(new Date().toISOString(), id, businessId);
+
+      audit(session.id, 'product_category_archived');
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+
+    res.json({ message: 'Category archived' });
+  });
+
+
+  // Products Management (Batch 04B-1B)
+
+  const productIntegerSchema = z.number()
+    .int().min(0).max(Number.MAX_SAFE_INTEGER);
+
+  const productSchema = z.object({
+    name: z.string().trim().min(1).max(255),
+    sku: z.string().trim().min(1).max(100),
+    description: z.string().trim().max(2000).nullable().optional(),
+    category_id: z.string().uuid().nullable().optional(),
+    unit: z.string().trim().min(1).max(50).optional(),
+    price_minor: productIntegerSchema,
+    cost_minor: productIntegerSchema,
+    currency: z.string().regex(/^[A-Z]{3}$/)
+      .refine(value => currencyCodes.has(value), 'Invalid currency code'),
+    low_stock_threshold: productIntegerSchema.optional()
+  }).strict();
+
+  const productUpdateSchema = productSchema.partial()
+    .refine(value => Object.keys(value).length > 0);
+
+  const productListSchema = categoryListSchema.extend({
+    categoryId: z.string().uuid().optional(),
+    lowStock: z.enum(['0', '1']).optional()
+  }).strict();
+
+  const productIdSchema = z.string().uuid();
+
+  function productCategoryAvailable(
+    businessId: string,
+    categoryId: string
+  ): boolean {
+    return Boolean(db.prepare(`
+      SELECT id FROM product_categories
+      WHERE id = ? AND business_id = ? AND archived = 0
+    `).get(categoryId, businessId));
+  }
+
+  // Sales users may see selling prices, but not internal cost prices.
+  function productProjection(role: Role): string {
+    return `
+      p.id, p.business_id, p.category_id, p.sku,
+      p.name, p.description, p.unit, p.price_minor,
+      ${role === 'sales' ? '' : 'p.cost_minor,'}
+      p.currency, p.stock_quantity, p.low_stock_threshold,
+      p.archived, p.created_at, p.updated_at,
+      c.name AS category_name,
+      c.archived AS category_archived
+    `;
+  }
+
+  app.get('/api/products', (req, res) => {
+    const session = getSession(req);
+    if (!session) {
+      res.status(401).json({ error: 'Not authenticated' });
+      return;
+    }
+
+    const parsed = productListSchema.safeParse(req.query);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid product query' });
+      return;
+    }
+
+    const businessId = inventoryBusinessId();
+    if (!businessId) {
+      res.status(400).json({ error: 'Business not configured' });
+      return;
+    }
+
+    const {
+      search, archived, page, limit, categoryId, lowStock
+    } = parsed.data;
+
+    const pattern = `%${search.replace(/[\\%_]/g, '\\$&')}%`;
+
+    const filter = `
+      p.business_id = ?
+      AND p.archived = ?
+      AND (
+        p.name LIKE ? ESCAPE '\\'
+        OR p.sku LIKE ? ESCAPE '\\'
+        OR COALESCE(p.description, '') LIKE ? ESCAPE '\\'
+      )
+      AND (? IS NULL OR p.category_id = ?)
+      AND (
+        ? IS NULL
+        OR (? = '1' AND p.stock_quantity <= p.low_stock_threshold)
+        OR (? = '0' AND p.stock_quantity > p.low_stock_threshold)
+      )
+    `;
+
+    const params = [
+      businessId, archived,
+      pattern, pattern, pattern,
+      categoryId ?? null, categoryId ?? null,
+      lowStock ?? null, lowStock ?? null, lowStock ?? null
+    ];
+
+    const total = Number(db.prepare(`
+      SELECT COUNT(*) AS total
+      FROM products p WHERE ${filter}
+    `).get(...params)?.total ?? 0);
+
+    const pageCount = Math.max(1, Math.ceil(total / limit));
+    const currentPage = Math.min(page, pageCount);
+
+    const products = db.prepare(`
+      SELECT ${productProjection(session.role)}
+      FROM products p
+      LEFT JOIN product_categories c
+        ON c.id = p.category_id
+        AND c.business_id = p.business_id
+      WHERE ${filter}
+      ORDER BY p.name COLLATE NOCASE ASC, p.id ASC
+      LIMIT ? OFFSET ?
+    `).all(...params, limit, (currentPage - 1) * limit);
+
+    res.json({
+      products, page: currentPage, limit, total, pageCount
+    });
+  });
+
+  app.get('/api/products/:id', (req, res) => {
+    const session = getSession(req);
+    if (!session) {
+      res.status(401).json({ error: 'Not authenticated' });
+      return;
+    }
+
+    const parsedId = productIdSchema.safeParse(req.params.id);
+    if (!parsedId.success) {
+      res.status(400).json({ error: 'Invalid product ID' });
+      return;
+    }
+
+    const businessId = inventoryBusinessId();
+    if (!businessId) {
+      res.status(400).json({ error: 'Business not configured' });
+      return;
+    }
+
+    const product = db.prepare(`
+      SELECT ${productProjection(session.role)}
+      FROM products p
+      LEFT JOIN product_categories c
+        ON c.id = p.category_id
+        AND c.business_id = p.business_id
+      WHERE p.id = ? AND p.business_id = ?
+    `).get(parsedId.data, businessId);
+
+    if (!product) {
+      res.status(404).json({ error: 'Product not found' });
+      return;
+    }
+
+    res.json(product);
+  });
+
+  app.post('/api/products', (req, res) => {
+    const session = inventoryMutationSession(req, res);
+    if (!session) return;
+
+    const parsed = productSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid product data' });
+      return;
+    }
+
+    const values = parsed.data;
+    const id = randomUUID();
+    const now = new Date().toISOString();
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const businessId = inventoryBusinessId();
+
+      if (!businessId) {
+        db.exec('ROLLBACK');
+        res.status(400).json({ error: 'Business not configured' });
+        return;
+      }
+
+      if (values.category_id &&
+          !productCategoryAvailable(businessId, values.category_id)) {
+        db.exec('ROLLBACK');
+        res.status(409).json({ error: 'Category is unavailable' });
+        return;
+      }
+
+      const duplicate = db.prepare(`
+        SELECT id FROM products
+        WHERE business_id = ? AND sku = ? COLLATE NOCASE
+      `).get(businessId, values.sku);
+
+      if (duplicate) {
+        db.exec('ROLLBACK');
+        res.status(409).json({ error: 'SKU already exists' });
+        return;
+      }
+
+      db.prepare(`
+        INSERT INTO products (
+          rowid, id, business_id, category_id,
+          sku, name, description, unit,
+          price_minor, cost_minor, currency,
+          stock_quantity, low_stock_threshold,
+          archived, created_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?)
+      `).run(
+        nextInventoryRowid('products'),
+        id, businessId, values.category_id ?? null,
+        values.sku, values.name, values.description ?? null,
+        values.unit ?? 'piece',
+        values.price_minor, values.cost_minor, values.currency,
+        values.low_stock_threshold ?? 0,
+        now, now
+      );
+
+      audit(session.id, 'product_created');
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+
+    res.status(201).json({ id });
+  });
+
+  app.put('/api/products/:id', (req, res) => {
+    const session = inventoryMutationSession(req, res);
+    if (!session) return;
+
+    const parsedId = productIdSchema.safeParse(req.params.id);
+    const parsed = productUpdateSchema.safeParse(req.body);
+
+    if (!parsedId.success || !parsed.success) {
+      res.status(400).json({ error: 'Invalid product update' });
+      return;
+    }
+
+    const id = parsedId.data;
+    const values = parsed.data;
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const businessId = inventoryBusinessId();
+
+      if (!businessId) {
+        db.exec('ROLLBACK');
+        res.status(400).json({ error: 'Business not configured' });
+        return;
+      }
+
+      const existing = db.prepare(`
+        SELECT * FROM products
+        WHERE id = ? AND business_id = ?
+      `).get(id, businessId);
+
+      if (!existing) {
+        db.exec('ROLLBACK');
+        res.status(404).json({ error: 'Product not found' });
+        return;
+      }
+
+      if (existing.archived) {
+        db.exec('ROLLBACK');
+        res.status(409).json({ error: 'Product is archived' });
+        return;
+      }
+
+      if (values.category_id &&
+          values.category_id !== existing.category_id &&
+          !productCategoryAvailable(businessId, values.category_id)) {
+        db.exec('ROLLBACK');
+        res.status(409).json({ error: 'Category is unavailable' });
+        return;
+      }
+
+      // Prevent silent reinterpretation of monetary minor units.
+      if (values.currency !== undefined &&
+          values.currency !== existing.currency &&
+          (values.price_minor === undefined ||
+           values.cost_minor === undefined)) {
+        db.exec('ROLLBACK');
+        res.status(400).json({
+          error: 'Currency changes require both prices'
+        });
+        return;
+      }
+
+      const sku = values.sku ?? String(existing.sku);
+
+      const duplicate = db.prepare(`
+        SELECT id FROM products
+        WHERE business_id = ?
+          AND sku = ? COLLATE NOCASE
+          AND id <> ?
+      `).get(businessId, sku, id);
+
+      if (duplicate) {
+        db.exec('ROLLBACK');
+        res.status(409).json({ error: 'SKU already exists' });
+        return;
+      }
+
+      const fields = [];
+      const bindings: (string | number | null)[] = [];
+
+      // Only explicitly permitted metadata fields can be updated.
+      for (const key of [
+        'name', 'sku', 'description', 'category_id',
+        'unit', 'price_minor', 'cost_minor',
+        'currency', 'low_stock_threshold'
+      ] as const) {
+        const value = values[key];
+        if (value !== undefined) {
+          fields.push(`${key} = ?`);
+          bindings.push(value);
+        }
+      }
+
+      fields.push('updated_at = ?');
+      bindings.push(new Date().toISOString());
+
+      db.prepare(`
+        UPDATE products
+        SET ${fields.join(', ')}
+        WHERE id = ? AND business_id = ? AND archived = 0
+      `).run(...bindings, id, businessId);
+
+      audit(session.id, 'product_updated');
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+
+    res.json({ message: 'Product updated' });
+  });
+
+  app.post('/api/products/:id/archive', (req, res) => {
+    const session = inventoryMutationSession(req, res);
+    if (!session) return;
+
+    const parsedId = productIdSchema.safeParse(req.params.id);
+
+    if (!parsedId.success ||
+        !z.object({}).strict().safeParse(req.body).success) {
+      res.status(400).json({ error: 'Invalid archive request' });
+      return;
+    }
+
+    const id = parsedId.data;
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const businessId = inventoryBusinessId();
+
+      if (!businessId) {
+        db.exec('ROLLBACK');
+        res.status(400).json({ error: 'Business not configured' });
+        return;
+      }
+
+      const existing = db.prepare(`
+        SELECT archived, stock_quantity FROM products
+        WHERE id = ? AND business_id = ?
+      `).get(id, businessId);
+
+      if (!existing) {
+        db.exec('ROLLBACK');
+        res.status(404).json({ error: 'Product not found' });
+        return;
+      }
+
+      if (existing.archived) {
+        db.exec('ROLLBACK');
+        res.status(409).json({ error: 'Product already archived' });
+        return;
+      }
+
+      if (existing.stock_quantity !== 0) {
+        db.exec('ROLLBACK');
+        res.status(409).json({
+          error: 'Product stock must be zero before archiving'
+        });
+        return;
+      }
+
+      db.prepare(`
+        UPDATE products
+        SET archived = 1, updated_at = ?
+        WHERE id = ? AND business_id = ? AND archived = 0
+      `).run(new Date().toISOString(), id, businessId);
+
+      audit(session.id, 'product_archived');
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+
+    res.json({ message: 'Product archived' });
   });
 
   // Fallback for unknown API routes

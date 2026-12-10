@@ -195,3 +195,26 @@ Support light and dark themes.
 - Historical rowid -1 compatibility must be considered by future
   transactional insert operations.
 - See docs/BATCH-04A-RESULT.md for validation and limitations.
+
+
+## Phase 4 additions — Batch 04B
+
+- Product and category APIs provide authenticated list, detail,
+  create, partial update and archive operations.
+- Admin and manager users manage products and categories.
+  Sales users have read-only access without internal product costs.
+- Business API access fails closed when multiple businesses exist.
+- Inventory metadata mutations use transactional audit logging
+  and explicit safe rowid allocation.
+- Monetary values use safe integer minor units and supported currencies.
+  Changing currency requires both prices; no conversion is performed.
+- Product metadata endpoints cannot directly mutate stock.
+- Archived records remain read-only; products with nonzero stock
+  cannot be archived.
+- Products and Categories pages share InventoryDirectory with
+  responsive forms, search, filters, pagination and retry states.
+- Schema V6 remains unchanged.
+- Inventory movement APIs, ledger sequence allocation, inventory
+  frontend and dashboard alerts are pending Batch 04C.
+- Full Phase 4 security audit remains pending Batch 04D.
+- See docs/BATCH-04B-RESULT.md.

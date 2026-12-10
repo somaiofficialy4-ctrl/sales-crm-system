@@ -167,7 +167,7 @@ describe('Activity management API', () => {
     expect((await agent.get('/api/activities?archived=0')).body.total).toBe(2);
   });
 
-  it('isolates activities between businesses', async () => {
+  it('rejects activity access when business configuration is ambiguous', async () => {
     const { agent, csrf } = await login(); await configure(agent, csrf);
     const cid = await customer(agent, csrf);
     const own = await create(agent, csrf, { type: 'task', title: 'Owned activity', customer_id: cid });
@@ -187,10 +187,15 @@ describe('Activity management API', () => {
       VALUES (?, 'other-business', ?, 'task', 'planned', 'Foreign activity', 0, ?, ?)`)
       .run(foreignId, foreignCustomerId, new Date().toISOString(), new Date().toISOString());
 
-    expect((await agent.get(`/api/activities/${foreignId}`)).status).toBe(404);
-    expect((await agent.put(`/api/activities/${foreignId}`).set('Origin', origin).set('x-csrf-token', csrf).send({ title: 'tamper' })).status).toBe(404);
-    expect((await agent.post(`/api/activities/${foreignId}/archive`).set('Origin', origin).set('x-csrf-token', csrf).send({})).status).toBe(404);
-    expect((await agent.get('/api/activities')).body.activities.map((a: { id: string }) => a.id)).not.toContain(foreignId);
+    expect((await agent.get(`/api/activities/${foreignId}`)).status).toBe(500);
+    expect((await agent.put(`/api/activities/${foreignId}`).set('Origin', origin).set('x-csrf-token', csrf).send({ title: 'tamper' })).status).toBe(500);
+    expect((await agent.post(`/api/activities/${foreignId}/archive`).set('Origin', origin).set('x-csrf-token', csrf).send({})).status).toBe(500);
+    expect((await agent.get('/api/activities')).status).toBe(500);
+    expect(db.prepare(
+      'SELECT title, archived FROM activities WHERE id = ?'
+    ).get(foreignId)).toMatchObject({
+      title: 'Foreign activity', archived: 0
+    });
   });
 
   it('enforces archive role, archived read-only, and rejects deletion', async () => {

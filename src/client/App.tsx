@@ -8,6 +8,8 @@ import Contacts from './pages/Contacts';
 import Leads from './pages/Leads';
 import Deals from './pages/Deals';
 import Activities from './pages/Activities';
+import Products from './pages/Products';
+import ProductCategories from './pages/ProductCategories';
 import Login from './pages/Login';
 import Setup from './pages/Setup';
 
@@ -23,7 +25,6 @@ const modules = [
   'Customers',
   'Contacts',
   'Deals',
-  'Products',
   'Inventory',
   'Sales',
   'Invoices',
@@ -193,6 +194,20 @@ export default function App() {
             Business Profile
           </NavLink>
 
+
+          <NavLink
+            to="/products"
+            className={({ isActive }) => `block rounded-lg px-4 py-3 ${isActive ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}
+          >
+            Products
+          </NavLink>
+          <NavLink
+            to="/product-categories"
+            className={({ isActive }) => `block rounded-lg px-4 py-3 ${isActive ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}
+          >
+            Categories
+          </NavLink>
+
           <div className="grid grid-cols-2 md:grid-cols-1 gap-1">
             {modules.map(module => (
               <div
@@ -245,6 +260,8 @@ export default function App() {
             <Route path="/leads" element={<Leads user={user} />} />
             <Route path="/deals" element={<Deals user={user} />} />
             <Route path="/activities" element={<Activities user={user} />} />
+            <Route path="/products" element={<Products user={user} />} />
+            <Route path="/product-categories" element={<ProductCategories user={user} />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </section>
