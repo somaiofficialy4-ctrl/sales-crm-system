@@ -50,7 +50,7 @@ const credentialsSchema = z.object({
   password: z.string().min(12).max(128)
 }).strict();
 
-export function createApp(db: DatabaseSync, options: OperationsOptions = {}) {
+export function createApp(db: DatabaseSync, options: OperationsOptions & { allowOrigin?: (origin: string) => boolean } = {}) {
   const app = express();
 
   app.disable('x-powered-by');
@@ -79,7 +79,7 @@ export function createApp(db: DatabaseSync, options: OperationsOptions = {}) {
 
     const origin = req.get('origin');
 
-    if (!origin || !allowedOrigins.has(origin)) {
+    if (!origin || !(options.allowOrigin ? options.allowOrigin(origin) : allowedOrigins.has(origin))) {
       res.status(403).json({ error: 'Invalid origin' });
       return;
     }

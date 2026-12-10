@@ -2,7 +2,7 @@
 
 ## Current status
 
-Batch 07 is complete at baseline `ecf6f9b` with uncommitted implementation and documentation. See the final entry below.
+P10A implementation and native Linux validation are complete on main at baseline `0460ae8`. See the final entry below.
 
 ## Historical status — Batch 03B.1
 
@@ -578,3 +578,20 @@ This supersedes all earlier next-action instructions.
 - Browser checks verified chart bounds in both themes, tablet and mobile layout, full invoice references, keyboard navigation and absence of uncaught errors.
 - Synthetic databases removed. Persistent and portfolio demo databases were untouched. USD 0.00.
 - Changes remain uncommitted for manual review.
+
+## P10A Electron Desktop Foundation
+
+- Implemented the Electron entry point and in-process loopback backend under `src/desktop/`. The desktop scripts in `package.json` reuse the Vite client output. Desktop data under `.desktop-development/` is ignored by Git.
+- Express origin configuration and reminder scheduling are shared with the browser backend through `src/server/app.ts`, `src/server/index.ts` and `src/server/services/reminders.ts`.
+- Added desktop integration coverage in `tests/integration/desktop.test.ts`. Updated `docs/P10-DESKTOP.md` with startup, data isolation and follow-up work.
+- Typecheck, lint, client build, desktop build and diff check passed. Automated tests 250/250. Browser checks 140/140. A built-client smoke test reached setup in Chrome through the desktop backend.
+- The focused suite initially hit a sandbox denial for loopback binding. The full suite passed with authorized loopback access. The built-client smoke test used the installed Chrome after discovering that Playwright’s bundled executable was absent.
+- The initial implementation ended with native validation pending. The follow-up below records the completed native run.
+
+### P10A native validation follow-up
+
+- Installed approved local Electron `45.7.0` as an exact development dependency and updated `package.json` and `package-lock.json`.
+- Desktop build and 3/3 focused integrations passed. Native Linux x64 under Xvfb passed window, backend health, renderer and navigation security, isolated SQLite V9 and graceful shutdown checks. The listener refused connections after exit and the Electron main PID was gone.
+- Electron's automatic binary download stalled. The official archive was verified against its published SHA-256 and installed locally, then the native smoke passed with the standard launcher.
+- Updated `docs/P10-DESKTOP.md` with actual results. No production database contents accessed, global packages installed, commit, push, deployment or packaging performed. USD 0.00 additional cost.
+- P10A work stops here.

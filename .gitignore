@@ -13,3 +13,5 @@ backups/
 coverage/
 playwright-report/
 test-results/
+
+.desktop-development/

@@ -61,3 +61,16 @@ export function getReminders(db: DatabaseSync, business: string) {
     ORDER BY r.due_at, r.id LIMIT 100
   `).all(business);
 }
+
+export function scheduleReminderScans(db: DatabaseSync) {
+  const timer = setInterval(() => {
+    try {
+      const businesses = db.prepare('SELECT id FROM businesses LIMIT 2').all();
+      if (businesses.length === 1) scanReminders(db, String(businesses[0].id));
+    } catch {
+      console.error('Local reminder scan failed');
+    }
+  }, 60_000);
+  timer.unref();
+  return () => clearInterval(timer);
+}

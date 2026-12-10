@@ -2,7 +2,7 @@ import { lstatSync } from 'node:fs';
 import { createApp } from './app';
 import { openDatabase } from './database/index';
 import { restoreFile, verifyStagedRestore } from './services/backups';
-import { scanReminders } from './services/reminders';
+import { scheduleReminderScans } from './services/reminders';
 
 process.umask(0o077);
 
@@ -19,22 +19,14 @@ if (staged) {
 const db = openDatabase(path);
 const app = createApp(db, { backupDirectory });
 
-const timer = setInterval(() => {
-  try {
-    const businesses = db.prepare('SELECT id FROM businesses LIMIT 2').all();
-    if (businesses.length === 1) scanReminders(db, String(businesses[0].id));
-  } catch {
-    console.error('Local reminder scan failed');
-  }
-}, 60_000);
-timer.unref();
+const stopReminders = scheduleReminderScans(db);
 
 const server = app.listen(3000, '127.0.0.1', () => {
   console.log('API ready: http://127.0.0.1:3000');
 });
 
 function shutdown() {
-  clearInterval(timer);
+  stopReminders();
   server.close(() => {
     db.close();
     process.exit(0);

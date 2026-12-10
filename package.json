@@ -9,7 +9,9 @@
     "dev": "concurrently \"vite\" \"tsx src/server/index.ts\"",
     "build": "tsc --noEmit && vite build",
     "test": "vitest run",
-    "test:e2e": "node tests/e2e/browser-smoke.mjs"
+    "test:e2e": "node tests/e2e/browser-smoke.mjs",
+    "dev:desktop": "npm run build:desktop && electron src/desktop/main.mjs",
+    "build:desktop": "npm run build && vite build --ssr src/desktop/backend.ts --outDir dist/desktop"
   },
   "keywords": [],
   "type": "module",
@@ -36,6 +38,7 @@
     "@types/supertest": "7.2.1",
     "@vitejs/plugin-react": "6.3.1",
     "concurrently": "10.1.0",
+    "electron": "45.7.0",
     "eslint": "10.16.0",
     "supertest": "7.3.2",
     "tailwindcss": "4.3.5",
