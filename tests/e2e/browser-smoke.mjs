@@ -2833,6 +2833,96 @@ try {
     pass('Batch 06 CSV export returns financial report data');
   }
 
+  // Batch 07 uses the same synthetic database and no real AI provider.
+  {
+    const navigation = page.getByRole('navigation', { name: 'Application navigation' });
+    const assistantLink = navigation.getByRole('link', { name: 'AI Assistant', exact: true });
+    const settingsLink = navigation.getByRole('link', { name: 'Settings', exact: true });
+    const tasksLink = navigation.getByRole('link', { name: 'Tasks', exact: true });
+
+    await assistantLink.click();
+    await page.getByText(/AI is disabled/).waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Send', exact: true }).count(), 0);
+    pass('AI assistant is disabled by default');
+
+    await settingsLink.click();
+    await page.getByLabel('Enable local reminders').check();
+    await page.getByLabel('Enable AI assistant').check();
+    await page.getByLabel('Local model tag').fill('synthetic:local');
+    await page.getByRole('button', { name: 'Save settings', exact: true }).click();
+    await page.getByText('Settings saved.', { exact: true }).waitFor();
+
+    let sent = 0;
+    const pattern = '**/api/assistant/chat';
+    const syntheticAssistant = async route => {
+      const payload = route.request().postDataJSON();
+      assert.equal(payload.shareSummary, true);
+      assert.equal(payload.history.at(-1).content, 'Summarize the synthetic business');
+      sent += 1;
+      await route.fulfill({ json: { reply: 'Synthetic local assistant response' } });
+    };
+    await page.route(pattern, syntheticAssistant);
+    try {
+      await assistantLink.click();
+      const consent = page.getByLabel('Include business counts with this message');
+      assert.equal(await consent.isChecked(), false);
+      await consent.check();
+      await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Summarize the synthetic business');
+      await page.getByRole('button', { name: 'Send', exact: true }).click();
+      await page.getByText('Synthetic local assistant response', { exact: true }).waitFor();
+      assert.equal(await consent.isChecked(), false);
+      assert.equal(sent, 1);
+      await checkLayout(320, 640);
+    } finally {
+      await page.unroute(pattern, syntheticAssistant);
+    }
+    pass('Assistant interaction requests consent per message on small mobile');
+
+    const identity = await page.request.get(base + '/api/auth/me');
+    const headers = { Origin: base, 'X-CSRF-Token': (await identity.json()).csrfToken };
+    const customer = await page.request.post(base + '/api/customers', {
+      headers, data: { name: 'Synthetic Batch 07 Customer', type: 'individual' }
+    });
+    assert.equal(customer.status(), 201);
+    await tasksLink.click();
+    await page.getByRole('button', { name: 'Add task', exact: true }).click();
+    await page.getByLabel('Title').fill('Synthetic Batch 07 Task');
+    await page.getByLabel('Customer', { exact: true }).selectOption((await customer.json()).id);
+    await page.getByLabel('Due', { exact: true }).fill('2020-01-01T10:00');
+    await page.getByRole('button', { name: 'Create activity', exact: true }).click();
+    await page.getByRole('row', { name: /Synthetic Batch 07 Task/ }).waitFor();
+    await page.getByLabel('Overdue only').check();
+
+    await settingsLink.click();
+    await page.getByRole('button', { name: 'Scan now', exact: true }).click();
+    await page.getByText(/Reminders recorded:/).waitFor();
+    await page.getByRole('button', { name: 'Scan now', exact: true }).click();
+    await page.getByText('Reminders recorded: 0.', { exact: true }).waitFor();
+    await tasksLink.click();
+    const reminder = page.getByRole('region', { name: 'Follow-up reminders' })
+      .getByText('Synthetic Batch 07 Task', { exact: true });
+    await reminder.waitFor();
+    const task = page.getByRole('row', { name: /Synthetic Batch 07 Task/ });
+    await task.getByRole('button', { name: 'Complete', exact: true }).click();
+    await reminder.waitFor({ state: 'hidden' });
+    await checkLayout(390, 844);
+    pass('Tasks and reminders reuse the activity workflow and deduplicate scans');
+
+    await settingsLink.click();
+    await page.getByRole('button', { name: 'Create backup', exact: true }).click();
+    await page.getByText('Verified backup created.', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Verify backup', exact: true }).click();
+    await page.getByText('Backup verification passed.', { exact: true }).waitFor();
+    page.once('dialog', dialog => dialog.accept());
+    await page.getByRole('button', { name: 'Stage restore', exact: true }).click();
+    await page.getByText(/Staged restore identifier:/).waitFor();
+    await page.getByLabel('Search audit history').fill('backup_restore_staged');
+    await page.getByRole('region', { name: 'Audit history' }).getByText('backup_restore_staged', { exact: true }).waitFor();
+    await checkLayout(320, 640);
+    await checkLayout(1366, 768);
+    pass('Settings creates and verifies a synthetic backup, stages restore and searches audit history');
+  }
+
   await page.goto(base);
 
   await checkLayout(1366, 768);
@@ -2917,9 +3007,9 @@ try {
 
   pass('No uncaught browser JavaScript errors');
 
-  assert.equal(passed, 133);
+  assert.equal(passed, 137);
 
-  console.log(`BROWSER E2E: ${passed}/133 PASS`);
+  console.log(`BROWSER E2E: ${passed}/137 PASS`);
 
   await context.close();
 

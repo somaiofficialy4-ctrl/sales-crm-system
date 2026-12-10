@@ -113,7 +113,7 @@ CREATE TABLE businesses (
       const db = openDatabase(path);
       try {
         const version = db.prepare('PRAGMA user_version').get();
-        expect(version?.user_version).toBe(8);
+        expect(version?.user_version).toBe(9);
         expect(db.prepare('PRAGMA journal_mode').get()?.journal_mode).toBe('wal');
 
         const tables = db.prepare(
@@ -155,7 +155,7 @@ CREATE TABLE businesses (
       legacy.close();
       const db = openDatabase(path);
       try {
-        expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(8);
+        expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(9);
         expect(db.prepare('SELECT id, email FROM users').get()).toMatchObject({ id: 'synthetic-user', email: 'migration@example.test' });
         expect(db.prepare('SELECT token_hash, user_id FROM sessions').get()).toMatchObject({ token_hash: 'synthetic-session-hash', user_id: 'synthetic-user' });
         expect(db.prepare('SELECT event FROM audit_logs').get()?.event).toBe('synthetic_event');
@@ -232,7 +232,7 @@ CREATE TABLE businesses (
       db.close();
       const migrated = openDatabase(path);
       try {
-        expect(migrated.prepare('PRAGMA user_version').get()?.user_version).toBe(8);
+        expect(migrated.prepare('PRAGMA user_version').get()?.user_version).toBe(9);
         expect(migrated.prepare('SELECT name FROM businesses WHERE id = ?').get('legacy-business')?.name).toBe('Synthetic Legacy');
         expect(migrated.prepare('SELECT name FROM customers WHERE id = ?').get('legacy-customer')?.name).toBe('Legacy Customer');
         expect(migrated.prepare('PRAGMA integrity_check').get()?.integrity_check).toBe('ok');
@@ -413,7 +413,7 @@ CREATE TABLE businesses (
             child.stderr.on('data', chunk => { errorOutput += chunk.toString(); });
             child.once('error', reject);
             child.once('close', code => {
-              if (code !== 0 || output.trim() !== '8') {
+              if (code !== 0 || output.trim() !== '9') {
                 reject(new Error(`Concurrent migration failed: code=${code}, output=${output}, stderr=${errorOutput}`));
                 return;
               }
@@ -450,7 +450,7 @@ CREATE TABLE businesses (
       }
     });
 
-    for (const version of [-1, 9]) {
+    for (const version of [-1, 10]) {
       withTemporaryDatabase(path => {
         const db = new DatabaseSync(path);
         db.exec(`PRAGMA user_version = ${version}`);
@@ -1140,7 +1140,7 @@ CREATE TABLE businesses (
 
       const db = openDatabase(path);
       try {
-        expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(8);
+        expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(9);
         expect(db.prepare("SELECT name FROM customers WHERE id = 'c1'").get()?.name).toBe('Cust');
         expect(db.prepare("SELECT title FROM leads WHERE id = 'l1'").get()?.title).toBe('Lead');
         expect(db.prepare("SELECT title FROM deals WHERE id = 'd1'").get()?.title).toBe('Deal');
@@ -1720,7 +1720,7 @@ CREATE TABLE businesses (
 
       const db = openDatabase(path);
       try {
-        expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(8);
+        expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(9);
         expect(db.prepare("SELECT name FROM customers WHERE id = 'c1'").get()?.name).toBe('Cust');
         expect(db.prepare("SELECT stock_quantity FROM products WHERE id = 'prod'").get()?.stock_quantity).toBe(5);
         expect(db.prepare("SELECT ledger_seq FROM inventory_movements WHERE id = 'm1'").get()?.ledger_seq).toBe(1);
@@ -1861,7 +1861,7 @@ CREATE TABLE businesses (
 
       db = openDatabase(path);
       try {
-        expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(8);
+        expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(9);
         expect(db.prepare("SELECT stock_quantity FROM products WHERE id = 'prod'").get()?.stock_quantity).toBe(5);
         expect(db.prepare("SELECT ledger_seq FROM inventory_movements WHERE id = 'm1'").get()?.ledger_seq).toBe(1);
         // Triggers still active after reopen.
@@ -1987,7 +1987,7 @@ CREATE TABLE businesses (
         expect(rows.map(r => r.quantity_before)).toEqual([0n, 1n, 2n, 3n]);
         expect(rows.map(r => r.quantity_after)).toEqual([1n, 2n, 3n, 4n]);
 
-        expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(8);
+        expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(9);
         expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
         expect(db.prepare('PRAGMA integrity_check').get()?.integrity_check).toBe('ok');
       } finally {
@@ -2138,7 +2138,7 @@ CREATE TABLE businesses (
       try {
         expect(db.prepare(
           'PRAGMA user_version'
-        ).get()?.user_version).toBe(8);
+        ).get()?.user_version).toBe(9);
 
         expect(db.prepare('SELECT * FROM products').all()).toEqual(snapshot.products);
         expect(db.prepare('SELECT rowid, * FROM inventory_movements').all()).toEqual(snapshot.movements);

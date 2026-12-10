@@ -1,19 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { Routes, Route, Navigate, NavLink } from 'react-router-dom';
 
 import Dashboard from './pages/Dashboard';
-import CashRegister from './pages/CashRegister';
-import CashReports from './pages/CashReports';
-import FinancialDocuments from './pages/FinancialDocuments';
-import BusinessProfile from './pages/BusinessProfile';
-import Customers from './pages/Customers';
-import Contacts from './pages/Contacts';
-import Leads from './pages/Leads';
-import Deals from './pages/Deals';
-import Activities from './pages/Activities';
-import Products from './pages/Products';
-import ProductCategories from './pages/ProductCategories';
-import Inventory from './pages/Inventory';
 import Login from './pages/Login';
 import Setup from './pages/Setup';
 
@@ -25,13 +13,21 @@ import {
 
 import type { AuthUser } from './lib/auth';
 
-const modules = [
-  'Customers',
-  'Contacts',
-  'Deals',
-  'Tasks',
-  'Settings'
-];
+const CashRegister = lazy(() => import('./pages/CashRegister'));
+const CashReports = lazy(() => import('./pages/CashReports'));
+const FinancialDocuments = lazy(() => import('./pages/FinancialDocuments'));
+const BusinessProfile = lazy(() => import('./pages/BusinessProfile'));
+const Customers = lazy(() => import('./pages/Customers'));
+const Contacts = lazy(() => import('./pages/Contacts'));
+const Leads = lazy(() => import('./pages/Leads'));
+const Deals = lazy(() => import('./pages/Deals'));
+const Activities = lazy(() => import('./pages/Activities'));
+const Products = lazy(() => import('./pages/Products'));
+const ProductCategories = lazy(() => import('./pages/ProductCategories'));
+const Inventory = lazy(() => import('./pages/Inventory'));
+const Assistant = lazy(() => import('./pages/Assistant'));
+const Settings = lazy(() => import('./pages/Settings'));
+const Tasks = lazy(() => import('./pages/Tasks'));
 
 export default function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
@@ -224,17 +220,9 @@ export default function App() {
             </>
           )}
 
-          <div className="grid grid-cols-2 md:grid-cols-1 gap-1">
-            {modules.map(module => (
-              <div
-                key={module}
-                className="flex justify-between gap-2 px-3 py-2 text-sm text-slate-500"
-              >
-                <span>{module}</span>
-                <span className="text-xs">Soon</span>
-              </div>
-            ))}
-          </div>
+          <NavLink to="/tasks" className={({ isActive }) => `block rounded-lg px-4 py-3 ${isActive ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}>Tasks</NavLink>
+          <NavLink to="/assistant" className={({ isActive }) => `block rounded-lg px-4 py-3 ${isActive ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}>AI Assistant</NavLink>
+          {user.role === 'admin' && <NavLink to="/settings" className={({ isActive }) => `block rounded-lg px-4 py-3 ${isActive ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}>Settings</NavLink>}
         </nav>
       </aside>
 
@@ -268,6 +256,7 @@ export default function App() {
         <section className="p-5 md:p-8">
           {error && <p role="alert" className="text-red-600 mb-4">{error}</p>}
 
+          <Suspense fallback={<p role="status">Loading page…</p>}>
           <Routes>
             <Route path="/" element={<Dashboard />} />
             <Route path="/business-profile" element={<BusinessProfile user={user} />} />
@@ -284,8 +273,12 @@ export default function App() {
             <Route path="/reports" element={<CashReports user={user} />} />
             <Route path="/inventory" element={<Inventory user={user} />} />
             <Route path="/product-categories" element={<ProductCategories user={user} />} />
+            <Route path="/tasks" element={<Tasks user={user} />} />
+            <Route path="/assistant" element={<Assistant user={user} />} />
+            <Route path="/settings" element={<Settings user={user} />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
+          </Suspense>
         </section>
       </main>
     </div>

@@ -82,7 +82,7 @@ describe('Financial records', () => {
       }
       const migrated = openDatabase(path);
       try {
-        expect(migrated.prepare('PRAGMA user_version').get()?.user_version).toBe(8);
+        expect(migrated.prepare('PRAGMA user_version').get()?.user_version).toBe(9);
         expect(migrated.prepare("SELECT name FROM businesses WHERE id = 'synthetic'").get()?.name).toBe('Preserved');
         expect(migrated.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
       } finally {
@@ -352,7 +352,7 @@ describe('Payments, expenses and reports', () => {
       }
       const migrated = openDatabase(path);
       try {
-        expect(migrated.prepare('PRAGMA user_version').get()?.user_version).toBe(8);
+        expect(migrated.prepare('PRAGMA user_version').get()?.user_version).toBe(9);
         expect(migrated.prepare('SELECT status FROM sales WHERE id = ?').get(keys.sale)?.status).toBe('finalized');
         expect(migrated.prepare('SELECT status FROM invoices WHERE id = ?').get(keys.invoice)?.status).toBe('issued');
         expect(migrated.prepare('SELECT outstanding_minor FROM invoice_balances WHERE id = ?').get(keys.invoice)?.outstanding_minor).toBe(1000);

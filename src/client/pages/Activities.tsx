@@ -62,7 +62,9 @@ function fromDateTimeInput(value: string): string | null {
   return Number.isNaN(d.getTime()) ? null : d.toISOString();
 }
 
-export default function Activities({ user }: { user: AuthUser }) {
+export default function Activities({ user, taskMode = false, onTaskMutation }: {
+  user: AuthUser; taskMode?: boolean; onTaskMutation?: () => void;
+}) {
   const [activities, setActivities] = useState<Activity[]>([]);
   const [customers, setCustomers] = useState<Map<string, Customer>>(new Map());
   const [leads, setLeads] = useState<Map<string, Lead>>(new Map());
@@ -168,7 +170,7 @@ export default function Activities({ user }: { user: AuthUser }) {
           limit: String(pageSize)
         });
         if (search.trim()) params.set('search', search.trim());
-        if (typeFilter !== 'all') params.set('type', typeFilter);
+        if (taskMode || typeFilter !== 'all') params.set('type', taskMode ? 'task' : typeFilter);
         if (statusFilter !== 'all') params.set('status', statusFilter);
         if (overdueOnly) params.set('overdue', '1');
         const response = await fetch(`/api/activities?${params}`, { credentials: 'same-origin', cache: 'no-store', signal: controller.signal });
@@ -221,7 +223,7 @@ export default function Activities({ user }: { user: AuthUser }) {
     }
     void load();
     return () => { controller.abort(); requestGate.current.invalidate(); };
-  }, [overdueOnly, page, refreshVersion, search, statusFilter, typeFilter, view]);
+  }, [overdueOnly, page, refreshVersion, search, statusFilter, taskMode, typeFilter, view]);
 
   function changeFilter(update: () => void) {
     update();
@@ -308,6 +310,7 @@ export default function Activities({ user }: { user: AuthUser }) {
       setForm(blank);
       setSuccess(editing ? 'Activity updated successfully.' : 'Activity created successfully.');
       setRefreshVersion(v => v + 1);
+      onTaskMutation?.();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Unable to save this activity.');
     } finally {
@@ -335,6 +338,7 @@ export default function Activities({ user }: { user: AuthUser }) {
       if (!response.ok) throw new Error('Unable to update status.');
       setSuccess('Activity status updated.');
       setRefreshVersion(v => v + 1);
+      onTaskMutation?.();
     } catch (err) {
       setQuickStatusError({ id: a.id, message: err instanceof Error ? err.message : 'Unable to update status.' });
     } finally {
@@ -399,6 +403,7 @@ export default function Activities({ user }: { user: AuthUser }) {
       setArchivingActivity(null);
       setSuccess('Activity archived.');
       setRefreshVersion(v => v + 1);
+      onTaskMutation?.();
     } catch (err) {
       setArchiveError(err instanceof Error ? err.message : 'Unable to archive this activity.');
     } finally {
@@ -428,10 +433,10 @@ export default function Activities({ user }: { user: AuthUser }) {
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <p className="text-sm font-semibold uppercase tracking-wide text-blue-600">Pipeline</p>
-          <h2 className="mt-1 text-3xl font-bold">Activities</h2>
+          <h2 className="mt-1 text-3xl font-bold">{taskMode ? 'Tasks' : 'Activities'}</h2>
           <p className="mt-2 text-slate-500">Calls, emails, meetings, tasks and notes linked to your pipeline.</p>
         </div>
-        {view === 'active' && <button type="button" onClick={openCreate} disabled={anyMutationInFlight} className="rounded-lg bg-blue-600 px-4 py-2.5 font-medium text-white hover:bg-blue-700">Add activity</button>}
+        {view === 'active' && <button type="button" onClick={openCreate} disabled={anyMutationInFlight} className="rounded-lg bg-blue-600 px-4 py-2.5 font-medium text-white hover:bg-blue-700">{taskMode ? 'Add task' : 'Add activity'}</button>}
       </header>
 
       {success && <p role="status" className="rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-800 dark:border-green-900 dark:bg-green-950 dark:text-green-200">{success}</p>}
@@ -442,7 +447,7 @@ export default function Activities({ user }: { user: AuthUser }) {
           {formError && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-800 dark:bg-red-950 dark:text-red-200">{formError}</p>}
           {optionsError && <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">{optionsError} <button type="button" onClick={() => setRefreshVersion(v => v + 1)} className="underline">Retry options</button></p>}
           <form onSubmit={submitForm} noValidate className="grid gap-5 sm:grid-cols-2">
-            <div><label htmlFor="activity-type" className="mb-1 block text-sm font-medium">Type</label><select id="activity-type" disabled={anyMutationInFlight} value={form.type} onChange={e => setForm(c => ({ ...c, type: e.target.value as ActivityType }))} className={inputClass}>{types.map(t => <option key={t} value={t}>{t}</option>)}</select></div>
+            {!taskMode && <div><label htmlFor="activity-type" className="mb-1 block text-sm font-medium">Type</label><select id="activity-type" disabled={anyMutationInFlight} value={form.type} onChange={e => setForm(c => ({ ...c, type: e.target.value as ActivityType }))} className={inputClass}>{types.map(t => <option key={t} value={t}>{t}</option>)}</select></div>}
             <div><label htmlFor="activity-status" className="mb-1 block text-sm font-medium">Status</label><select id="activity-status" disabled={anyMutationInFlight} value={form.status} onChange={e => setForm(c => ({ ...c, status: e.target.value as ActivityStatus }))} className={inputClass}>{statuses.map(s => <option key={s} value={s}>{s}</option>)}</select></div>
             <div className="sm:col-span-2"><label htmlFor="activity-title" className="mb-1 block text-sm font-medium">Title <span aria-hidden="true">*</span></label><input id="activity-title" disabled={anyMutationInFlight} maxLength={255} required value={form.title} onChange={e => setForm(c => ({ ...c, title: e.target.value }))} className={inputClass} /></div>
             <div>
@@ -497,7 +502,7 @@ export default function Activities({ user }: { user: AuthUser }) {
 
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5 lg:items-end">
           <div><label htmlFor="activity-search" className="mb-1 block text-sm font-medium">Search</label><input id="activity-search" type="search" disabled={anyMutationInFlight} maxLength={255} value={search} onChange={e => changeFilter(() => setSearch(e.target.value))} className={inputClass} placeholder="Search title" /></div>
-          <div><label htmlFor="activity-type-filter" className="mb-1 block text-sm font-medium">Type</label><select id="activity-type-filter" disabled={anyMutationInFlight} value={typeFilter} onChange={e => changeFilter(() => setTypeFilter(e.target.value as typeof typeFilter))} className={inputClass}><option value="all">All</option>{types.map(t => <option key={t} value={t}>{t}</option>)}</select></div>
+          {!taskMode && <div><label htmlFor="activity-type-filter" className="mb-1 block text-sm font-medium">Type</label><select id="activity-type-filter" disabled={anyMutationInFlight} value={typeFilter} onChange={e => changeFilter(() => setTypeFilter(e.target.value as typeof typeFilter))} className={inputClass}><option value="all">All</option>{types.map(t => <option key={t} value={t}>{t}</option>)}</select></div>}
           <div><label htmlFor="activity-status-filter" className="mb-1 block text-sm font-medium">Status</label><select id="activity-status-filter" disabled={anyMutationInFlight} value={statusFilter} onChange={e => changeFilter(() => setStatusFilter(e.target.value as typeof statusFilter))} className={inputClass}><option value="all">All</option>{statuses.map(s => <option key={s} value={s}>{s}</option>)}</select></div>
           <div className="flex items-center gap-2"><input id="activity-overdue" type="checkbox" disabled={anyMutationInFlight} checked={overdueOnly} onChange={e => changeFilter(() => setOverdueOnly(e.target.checked))} /><label htmlFor="activity-overdue" className="text-sm font-medium">Overdue only</label></div>
           <button type="button" disabled={anyMutationInFlight} onClick={() => changeFilter(() => { setSearch(''); setTypeFilter('all'); setStatusFilter('all'); setOverdueOnly(false); })} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800">Clear filters</button>

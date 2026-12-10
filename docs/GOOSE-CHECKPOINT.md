@@ -2,7 +2,7 @@
 
 ## Current status
 
-Batch 06 implementation and validation complete at baseline `53c641c`; checkpoint commit pending. See the final entry below.
+Batch 07 is complete at baseline `ecf6f9b` with uncommitted implementation and documentation. See the final entry below.
 
 ## Historical status — Batch 03B.1
 
@@ -542,3 +542,30 @@ This supersedes all earlier next-action instructions.
 - Additional spending: USD 0.00.
 - Production database untouched.
 - Next: commit Batch 06, then Batch 07.
+
+## Batch 07 final checkpoint — 2026-12-10
+
+- Status: COMPLETE. See [Batch 07](BATCH-07.md) for scope, security decisions, test details and operating limits.
+- 07A–07B adds disabled-by-default local Ollama configuration and the consent-based, read-only CRM assistant.
+- 07C adds Tasks, in-app reminders and persistent deduplicated execution history.
+- 07D adds administrator Settings, audit history, verified SQLite backup and staged restoration.
+- 07E applies route-level lazy loading. Main JS: 906.01 kB to 287.03 kB.
+- 07F validation: 247/247 automated, 137/137 browser, 384/384 combined. Typecheck, lint, build and Git diff check passed.
+- Schema V9 verified with synthetic databases. Browser tests passed at desktop and mobile widths, with no uncaught errors. Synthetic data removed.
+- Next action: review the uncommitted changes, including the local-provider and staged-restore operating decisions. No production database access, commit, push or deployment. USD 0.00.
+
+## Final development checkpoint — 2026-12-10
+
+- All seven planned implementation batches completed.
+- Application schema V9.
+- Original local database remains V7.
+- Temporary V7 to V9 migration qualification passed.
+- Automated tests: 247/247 PASS.
+- Browser checks: 137/137 PASS.
+- Combined validation: 384/384 PASS.
+- Typecheck, lint, build and diff check passed.
+- Professional README completed.
+- Strict Free Mode: USD 0.00 additional spending.
+- Next: portfolio preparation using synthetic demonstration data.
+- No public push or deployment without explicit approval.
+- See Batch 07 documentation for remaining qualification limits.

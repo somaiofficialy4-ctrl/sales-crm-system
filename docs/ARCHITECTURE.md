@@ -275,3 +275,24 @@ receipts, expenses and reversals on their recorded UTC dates. Cash
 flow is computed from recorded cash movements.
 
 Implementation status and final validation are in [Batch 06](BATCH-06.md).
+
+## Batch 07 — Local assistant and operations
+
+Schema V9 adds immutable reminder execution history and an audit
+history index. Tasks are a filtered view of activities and reuse
+activity validation and status changes. The API posts in-app reminders
+against normalized due timestamps with one execution per activity
+and timestamp. Completed, rescheduled and archived activities leave
+the active inbox while execution history is retained.
+
+Settings is admin-only. AI is disabled by default. Its provider is a
+fixed loopback Ollama service with an operator-installed local model.
+Chat is read-only and scoped to authenticated users. Sharing CRM counts
+requires per-message consent. Provider responses are rendered as text.
+Prompts and conversation history are kept out of the database.
+
+Admin backup operations use SQLite snapshots and verified staging.
+Staged copies exclude sessions and are activated only through a local
+operator restart. The original file remains available. Authenticated
+routes and chart libraries are loaded on demand. See [Batch 07](BATCH-07.md)
+for acceptance criteria and operating details.

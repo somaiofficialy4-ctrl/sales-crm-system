@@ -1,6 +1,8 @@
 import { currencyCodeSet as currencyCodes } from '../shared/currency';
 import { amountMinorToMajorInput } from '../shared/money';
 import express from 'express';
+import { registerOperations } from './routes-operations';
+import type { OperationsOptions } from './routes-operations';
 import type {
   Request,
   Response,
@@ -48,7 +50,7 @@ const credentialsSchema = z.object({
   password: z.string().min(12).max(128)
 }).strict();
 
-export function createApp(db: DatabaseSync) {
+export function createApp(db: DatabaseSync, options: OperationsOptions = {}) {
   const app = express();
 
   app.disable('x-powered-by');
@@ -2862,6 +2864,8 @@ export function createApp(db: DatabaseSync) {
   });
 
   registerCashRoutes(app, db, { getSession, businessId: inventoryBusinessId, audit });
+
+  registerOperations(app, db, { getSession, businessId: inventoryBusinessId, audit }, options);
 
   // Fallback for unknown API routes
   app.use('/api', (_req, res) => {

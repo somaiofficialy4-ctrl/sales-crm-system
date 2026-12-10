@@ -45,7 +45,7 @@ export function openDatabase(path: string) {
     if (path !== ':memory:') enableWal(db);
     let version = Number(db.prepare('PRAGMA user_version').get()?.user_version);
 
-    if (version < 0 || version > 8) {
+    if (version < 0 || version > 9) {
       throw new Error('Unsupported database version');
     }
 
@@ -1400,7 +1400,50 @@ export function openDatabase(path: string) {
     }
 
     version = Number(db.prepare('PRAGMA user_version').get()?.user_version);
-    if (version !== 8) {
+    if (version === 8) {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        version = Number(db.prepare('PRAGMA user_version').get()?.user_version);
+        if (version === 8) db.exec(`
+          CREATE TABLE reminder_executions (
+            id INTEGER PRIMARY KEY,
+            business_id TEXT NOT NULL,
+            activity_id TEXT NOT NULL,
+            due_at TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE (business_id, activity_id, due_at),
+            FOREIGN KEY (activity_id, business_id) REFERENCES activities(id, business_id)
+          ) STRICT;
+          CREATE INDEX reminder_history ON reminder_executions(business_id, id DESC);
+          CREATE TRIGGER reminder_executions_no_replace
+          BEFORE INSERT ON reminder_executions
+          WHEN EXISTS (
+            SELECT 1 FROM reminder_executions
+            WHERE id = NEW.id OR (
+              business_id = NEW.business_id
+              AND activity_id = NEW.activity_id
+              AND due_at = NEW.due_at
+            )
+          )
+          BEGIN
+            SELECT RAISE(ABORT, 'Reminder history is immutable');
+          END;
+          CREATE TRIGGER reminder_executions_immutable BEFORE UPDATE ON reminder_executions
+            BEGIN SELECT RAISE(ABORT, 'Reminder history is immutable'); END;
+          CREATE TRIGGER reminder_executions_preserved BEFORE DELETE ON reminder_executions
+            BEGIN SELECT RAISE(ABORT, 'Reminder history is immutable'); END;
+          CREATE INDEX audit_history ON audit_logs(created_at DESC, id DESC);
+          PRAGMA user_version = 9;
+        `);
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    }
+
+    version = Number(db.prepare('PRAGMA user_version').get()?.user_version);
+    if (version !== 9) {
       throw new Error('Unsupported database version after migration');
     }
 
