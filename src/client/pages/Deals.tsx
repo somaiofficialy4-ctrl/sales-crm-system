@@ -427,16 +427,16 @@ export default function Deals({ user }: { user: AuthUser }) {
         )}
         {!loading && !error && deals.length > 0 && mode === 'kanban' && (
           <div className="space-y-4">
-            <div className="grid gap-4 md:grid-cols-3" role="region" aria-label="Kanban board">
+            <div className="grid items-start gap-3 md:grid-cols-3" role="region" aria-label="Kanban board">
               {dealStatuses.map(col => {
                 const columnDeals = deals.filter(d => d.status === col);
                 return (
-                  <section key={col} aria-labelledby={`kanban-${col}`} className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
-                    <header className="flex items-center justify-between gap-2 px-1 pb-2">
-                      <h3 id={`kanban-${col}`} className="text-sm font-semibold uppercase tracking-wide text-slate-700 dark:text-slate-200">{col}</h3>
-                      <span className="rounded-full bg-white px-2 py-0.5 text-xs text-slate-500 dark:bg-slate-900 dark:text-slate-400">{columnDeals.length}</span>
+                  <section key={col} aria-labelledby={`kanban-${col}`} data-deal-stage={col} className="kanban-lane">
+                    <header className="kanban-heading">
+                      <h3 id={`kanban-${col}`} className="text-sm font-semibold capitalize">{col}</h3>
+                      <span className="kanban-count">{columnDeals.length}</span>
                     </header>
-                    <ul className="space-y-2">
+                    <ul className="space-y-2 p-2.5">
                       {columnDeals.length === 0 && <li className="rounded-lg border border-dashed border-slate-300 p-3 text-sm text-slate-500 dark:border-slate-700">No {col} deals</li>}
                       {columnDeals.map(deal => {
                         const customer = deal.customer_id ? customers.get(deal.customer_id) : undefined;
@@ -446,10 +446,10 @@ export default function Deals({ user }: { user: AuthUser }) {
                         return (
                           <li key={deal.id} className="rounded-lg border border-slate-200 bg-white p-3 shadow-sm dark:border-slate-800 dark:bg-slate-900">
                             <p className="font-medium break-words">{deal.title}{deal.archived === 1 && <span className="ml-2 text-xs text-slate-500">Archived</span>}</p>
-                            <p className="mt-1 text-sm tabular-nums">{formatAmount(deal.amount_minor, deal.currency)}</p>
+                            <p className="mt-1 text-base font-semibold tabular-nums break-words">{formatAmount(deal.amount_minor, deal.currency)}</p>
                             <p className="mt-1 text-xs text-slate-500">{customer?.name ?? (deal.customer_id ? 'Unknown customer' : 'No customer')}</p>
                             {deal.archived === 0 && (
-                              <div className="mt-3 flex flex-wrap gap-2" aria-label={`Move ${deal.title}`}>
+                              <div className="mt-3 flex flex-wrap gap-2 border-t border-slate-200 pt-2 dark:border-slate-800" aria-label={`Move ${deal.title}`}>
                                 {targetStatuses.map(st => (
                                   <button key={st} type="button" disabled={busy} onClick={() => void moveDeal(deal, st)} className="rounded-md border border-slate-300 px-2 py-1 text-xs font-medium capitalize hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-800">{isMoving ? 'Moving…' : `Move to ${st}`}</button>
                                 ))}

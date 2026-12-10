@@ -67,3 +67,198 @@ button:disabled {
     break-inside: avoid;
   }
 }
+
+.workspace {
+  --workspace-background: #f1f5f9;
+  --workspace-surface: #fff;
+  --workspace-border: #dbe4f0;
+  --workspace-muted: #475569;
+  --workspace-accent: #1d4ed8;
+  --workspace-active: #dbeafe;
+  --chart-surface: #fff;
+  --chart-text: #334155;
+  --chart-grid: #cbd5e1;
+  --chart-blue: #2563eb;
+  --chart-green: #15803d;
+  --chart-amber: #b45309;
+  --chart-rose: #be123c;
+  background: var(--workspace-background);
+}
+
+.dark .workspace {
+  --workspace-background: #020617;
+  --workspace-surface: #0f172a;
+  --workspace-border: #26354c;
+  --workspace-muted: #a9b8cd;
+  --workspace-accent: #bfdbfe;
+  --workspace-active: #172f59;
+  --chart-surface: #0f172a;
+  --chart-text: #cbd5e1;
+  --chart-grid: #41516a;
+  --chart-blue: #60a5fa;
+  --chart-green: #4ade80;
+  --chart-amber: #fbbf24;
+  --chart-rose: #fb7185;
+}
+
+.workspace-sidebar, .workspace-topbar {
+  background: var(--workspace-surface);
+  border-bottom: 1px solid var(--workspace-border);
+}
+
+.workspace-sidebar {
+  padding: .875rem 1rem;
+}
+
+.workspace-brand {
+  margin-bottom: .75rem;
+  color: var(--workspace-accent);
+  font-size: 1.25rem;
+  font-weight: 750;
+  letter-spacing: -.035em;
+}
+
+.workspace-nav {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .1875rem;
+}
+
+.workspace-nav-link {
+  padding: .45rem .625rem;
+  border-radius: .5rem;
+  color: var(--workspace-muted);
+  font-size: .875rem;
+  font-weight: 550;
+}
+
+.workspace-nav-link:hover, .workspace-nav-active {
+  color: var(--workspace-accent);
+  background: var(--workspace-active);
+}
+
+.workspace-nav-active {
+  font-weight: 700;
+}
+
+.workspace-topbar {
+  padding: .75rem clamp(1rem, 2vw, 1.75rem);
+}
+
+.workspace-content {
+  max-width: 94rem;
+  margin-inline: auto;
+  padding: clamp(1rem, 2.1vw, 1.75rem);
+}
+
+.workspace-content h2 {
+  letter-spacing: -.035em;
+}
+
+.workspace-content .text-slate-500 {
+  color: var(--workspace-muted);
+}
+
+.workspace-main:focus {
+  outline: none;
+}
+
+.metric-card {
+  min-width: 0;
+  padding: .75rem .875rem;
+  border: 1px solid var(--workspace-border);
+  border-radius: .75rem;
+  background: var(--workspace-surface);
+}
+
+.metric-label {
+  color: var(--workspace-muted);
+  font-size: .8125rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.metric-value {
+  margin-top: .2rem;
+  font-size: clamp(1rem, 1.5vw, 1.35rem);
+  font-weight: 750;
+  letter-spacing: -.025em;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.workspace-chart .recharts-default-tooltip {
+  border-radius: .5rem;
+  font-size: .8125rem;
+}
+
+.workspace-chart .recharts-legend-item-text,
+.workspace-chart .recharts-tooltip-item {
+  color: var(--chart-text) !important;
+}
+
+.kanban-lane {
+  --stage-color: var(--chart-blue);
+  min-width: 0;
+  border: 1px solid var(--workspace-border);
+  border-radius: .75rem;
+  background: var(--workspace-background);
+}
+
+.kanban-lane[data-deal-stage='won'] { --stage-color: var(--chart-green); }
+.kanban-lane[data-deal-stage='lost'] { --stage-color: var(--chart-rose); }
+
+.kanban-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  padding: .7rem .75rem;
+  border-top: 3px solid var(--stage-color);
+  border-radius: .7rem .7rem 0 0;
+  background: var(--workspace-surface);
+}
+
+.kanban-count {
+  border-radius: 999px;
+  padding: .0625rem .5rem;
+  color: var(--stage-color);
+  background: var(--workspace-background);
+  font-size: .75rem;
+  font-weight: 700;
+}
+
+.document-reference {
+  display: inline-block;
+  max-width: 100%;
+  border: 1px solid var(--workspace-border);
+  border-radius: .375rem;
+  background: var(--workspace-background);
+  color: var(--workspace-accent);
+  padding: .125rem .375rem;
+  font-family: ui-monospace, monospace;
+  font-size: .8125rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 34rem) {
+  .workspace-nav { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+
+@media (min-width: 64rem) {
+  .workspace-sidebar {
+    min-height: 100vh;
+    border-bottom: 0;
+    border-right: 1px solid var(--workspace-border);
+  }
+
+  .workspace-nav { grid-template-columns: 1fr; }
+}
+
+@media print {
+  [data-print-invoice] .document-reference, [data-print-invoice] .metric-label {
+    color: black;
+    background: white;
+  }
+}

@@ -1,6 +1,7 @@
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 
 import { Link } from 'react-router-dom';
+import { formatLedgerAmount, formatMajorAmount } from '../lib/displayMoney';
 
 const DashboardCharts = lazy(() => import('./DashboardCharts'));
 
@@ -10,7 +11,6 @@ type MoneyBucket = {
   count: number;
   total_minor: number | null;
   total_major: string;
-  overflow: boolean;
 };
 type ActivityRow = {
   id: string;
@@ -54,7 +54,7 @@ type DashboardData = {
   generatedAt: string;
 };
 
-const cardClass = 'rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900';
+const cardClass = 'rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900';
 
 function formatTimestamp(value: string | null | undefined): string {
   if (!value) return '—';
@@ -63,17 +63,13 @@ function formatTimestamp(value: string | null | undefined): string {
 }
 
 function MoneyBucketView({ label, bucket }: { label: string; bucket: MoneyBucket }) {
+  const amount = bucket.total_minor === null
+    ? formatMajorAmount(bucket.total_major, bucket.currency)
+    : formatLedgerAmount(bucket.total_minor, bucket.currency);
   return (
-    <li className="rounded-lg border border-slate-200 p-3 dark:border-slate-800" data-currency={bucket.currency}>
-      <p className="text-xs uppercase tracking-wide text-slate-500">{bucket.currency}</p>
-      {bucket.overflow ? (
-        <>
-          <p className="mt-1 text-xl font-semibold tabular-nums break-all">{bucket.total_major} {bucket.currency}</p>
-          <p className="text-xs text-amber-700 dark:text-amber-300">Aggregate exceeds safe-integer range; shown as exact major-unit decimal.</p>
-        </>
-      ) : (
-        <p className="mt-1 text-xl font-semibold tabular-nums">{bucket.total_major} {bucket.currency}</p>
-      )}
+    <li className="metric-card" data-currency={bucket.currency}>
+      <p className="metric-label">{bucket.currency}</p>
+      <p className="metric-value">{amount}</p>
       <p className="text-xs text-slate-500">{bucket.count} {label}{bucket.count === 1 ? '' : 's'}</p>
     </li>
   );
@@ -124,13 +120,13 @@ export default function Dashboard() {
   const header = (
     <header>
       <h2 className="text-3xl font-bold">Dashboard</h2>
-      <p className="mt-2 text-slate-500">Live CRM metrics. All numbers come directly from your data.</p>
+
     </header>
   );
 
   if (loading) {
     return (
-      <div className="space-y-6">
+      <div className="space-y-4">
         {header}
         <p role="status" className={`${cardClass} text-slate-500`}>Loading dashboard…</p>
       </div>
@@ -139,7 +135,7 @@ export default function Dashboard() {
 
   if (error) {
     return (
-      <div className="space-y-6">
+      <div className="space-y-4">
         {header}
         <div className={`${cardClass} space-y-3`}>
           <p role="alert" className="text-red-700 dark:text-red-300">{error}</p>
@@ -151,7 +147,7 @@ export default function Dashboard() {
 
   if (!data) {
     return (
-      <div className="space-y-6">
+      <div className="space-y-4">
         {header}
         <p className={cardClass}>No dashboard data available.</p>
       </div>
@@ -163,172 +159,175 @@ export default function Dashboard() {
   const hasActivities = data.activities.total > 0;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       {header}
+
+      <div className="grid grid-cols-2 gap-2 md:grid-cols-4" aria-label="Key indicators">
+        <article className="metric-card" data-kpi="active-customers">
+          <h3 className="metric-label">Active customers</h3>
+          <p className="metric-value" data-value={data.customers.active}>{data.customers.active}</p>
+          <p className="mt-1 text-xs text-slate-500" data-value={data.customers.activeContacts}>{data.customers.activeContacts} active contact{data.customers.activeContacts === 1 ? '' : 's'}</p>
+        </article>
+        <article className="metric-card" data-kpi="total-leads">
+          <h3 className="metric-label">Total leads</h3>
+          <p className="metric-value" data-value={data.leads.total}>{data.leads.total}</p>
+          <p className="mt-1 text-xs text-slate-500">
+            {Object.entries(data.leads.byStatus).filter(([, n]) => n > 0).map(([s, n]) => `${n} ${s}`).join(' · ') || 'No leads yet'}
+          </p>
+        </article>
+        <article className="metric-card" data-kpi="total-deals">
+          <h3 className="metric-label">Total deals</h3>
+          <p className="metric-value" data-value={data.deals.total}>{data.deals.total}</p>
+          <p className="mt-1 text-xs text-slate-500">
+            {Object.entries(data.deals.byStatus).map(([s, n]) => `${n} ${s}`).join(' · ')}
+          </p>
+        </article>
+        <article className="metric-card" data-kpi="overdue-activities">
+          <h3 className="metric-label">Overdue activities</h3>
+          <p className={`metric-value ${data.activities.overdue > 0 ? 'text-amber-700 dark:text-amber-300' : ''}`} data-value={data.activities.overdue}>{data.activities.overdue}</p>
+          <p className="mt-1 text-xs text-slate-500" data-total-activities={data.activities.total}>{data.activities.total} total activities</p>
+        </article>
+      </div>
 
       <section aria-label="Sales and invoices overview" className={`${cardClass} space-y-3`}>
         <h3 className="text-lg font-semibold">Sales and invoices</h3>
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid items-start gap-3 sm:grid-cols-2">
           {([
             { name: 'Finalized sales', link: '/sales', buckets: data.financial.sales, label: 'sale' },
             { name: 'Issued invoices', link: '/invoices', buckets: data.financial.invoices, label: 'invoice' }
           ] as const).map(section => <div key={section.link} className="min-w-0 space-y-2">
             <Link to={section.link} className="font-medium text-blue-700 dark:text-blue-300">{section.name}</Link>
             {section.buckets.length
-              ? <ul className="space-y-2">{section.buckets.map(bucket =>
+              ? <ul className="grid gap-2 md:grid-cols-2">{section.buckets.map(bucket =>
                 <MoneyBucketView key={bucket.currency} label={section.label} bucket={bucket} />
               )}</ul>
               : <p className="text-sm text-slate-500">No {section.name.toLowerCase()}.</p>}
           </div>)}
         </div>
-        {data.financial.cash && <section aria-label="Payments and expenses overview" className="space-y-2">
+        {data.financial.cash && <section aria-label="Payments and expenses overview" className="space-y-2 border-t border-slate-200 pt-3 dark:border-slate-800">
           <h4 className="font-semibold">Payments and expenses</h4>
           {data.financial.cash.length === 0 && <p className="text-sm text-slate-500">No payments, expenses or issued invoice balances.</p>}
-          <div className="grid gap-2 sm:grid-cols-2">
-            {data.financial.cash.map(row => <dl className={cardClass + ' space-y-1 break-all'} key={row.currency}>
-              <div><dt>Recorded payments after reversals</dt><dd className="font-semibold">{row.receipts} {row.currency}</dd></div>
-              <div><dt>Recorded expenses after reversals</dt><dd className="font-semibold">{row.expenses} {row.currency}</dd></div>
-              <div><dt>Outstanding invoice balances</dt><dd className="font-semibold">{row.outstanding} {row.currency}</dd></div>
+          <div className="grid gap-2">
+            {data.financial.cash.map(row => <dl className="grid gap-2 sm:grid-cols-3" key={row.currency}>
+              <div className="metric-card"><dt className="metric-label">Recorded payments after reversals</dt><dd className="metric-value">{formatMajorAmount(row.receipts, row.currency)}</dd></div>
+              <div className="metric-card"><dt className="metric-label">Recorded expenses after reversals</dt><dd className="metric-value">{formatMajorAmount(row.expenses, row.currency)}</dd></div>
+              <div className="metric-card"><dt className="metric-label">Outstanding invoice balances</dt><dd className="metric-value">{formatMajorAmount(row.outstanding, row.currency)}</dd></div>
             </dl>)}
           </div>
         </section>}
       </section>
 
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4" aria-label="Key indicators">
-        <article className={cardClass} data-kpi="active-customers">
-          <h3 className="text-sm font-medium text-slate-500">Active customers</h3>
-          <p className="mt-2 text-3xl font-bold tabular-nums" data-value={data.customers.active}>{data.customers.active}</p>
-          <p className="mt-1 text-xs text-slate-500" data-value={data.customers.activeContacts}>{data.customers.activeContacts} active contact{data.customers.activeContacts === 1 ? '' : 's'}</p>
-        </article>
-        <article className={cardClass} data-kpi="total-leads">
-          <h3 className="text-sm font-medium text-slate-500">Total leads</h3>
-          <p className="mt-2 text-3xl font-bold tabular-nums" data-value={data.leads.total}>{data.leads.total}</p>
-          <p className="mt-1 text-xs text-slate-500">
-            {Object.entries(data.leads.byStatus).filter(([, n]) => n > 0).map(([s, n]) => `${n} ${s}`).join(' · ') || 'No leads yet'}
-          </p>
-        </article>
-        <article className={cardClass} data-kpi="total-deals">
-          <h3 className="text-sm font-medium text-slate-500">Total deals</h3>
-          <p className="mt-2 text-3xl font-bold tabular-nums" data-value={data.deals.total}>{data.deals.total}</p>
-          <p className="mt-1 text-xs text-slate-500">
-            {Object.entries(data.deals.byStatus).map(([s, n]) => `${n} ${s}`).join(' · ')}
-          </p>
-        </article>
-        <article className={cardClass} data-kpi="overdue-activities">
-          <h3 className="text-sm font-medium text-slate-500">Overdue activities</h3>
-          <p className={`mt-2 text-3xl font-bold tabular-nums ${data.activities.overdue > 0 ? 'text-amber-700 dark:text-amber-300' : ''}`} data-value={data.activities.overdue}>{data.activities.overdue}</p>
-          <p className="mt-1 text-xs text-slate-500" data-total-activities={data.activities.total}>{data.activities.total} total activities</p>
-        </article>
+      <div className="grid items-start gap-4 xl:grid-cols-2">
+        <section className={cardClass} aria-label="Inventory alerts">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h3 className="text-lg font-semibold">Inventory Overview</h3>
+            <Link
+              to="/inventory"
+              className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white"
+            >
+              View Inventory
+            </Link>
+          </div>
+
+          <div className="mt-4 grid gap-3 sm:grid-cols-3">
+            <article
+              data-kpi="active-products"
+              className="rounded-lg border border-slate-200 p-4 dark:border-slate-700"
+            >
+              <h4 className="text-sm text-slate-500">Active products</h4>
+              <p className="mt-2 text-2xl font-bold tabular-nums break-all"
+                data-value={data.inventory.activeProducts}>
+                {data.inventory.activeProducts.toLocaleString()}
+              </p>
+            </article>
+
+            <article
+              data-kpi="low-stock-products"
+              className="rounded-lg border border-slate-200 p-4 dark:border-slate-700"
+            >
+              <h4 className="text-sm text-slate-500">Low stock</h4>
+              <p className="mt-2 text-2xl font-bold tabular-nums break-all text-amber-700 dark:text-amber-300"
+                data-value={data.inventory.lowStock}>
+                {data.inventory.lowStock.toLocaleString()}
+              </p>
+              <p className="mt-1 text-xs text-slate-500">Includes out-of-stock products</p>
+            </article>
+
+            <article
+              data-kpi="out-of-stock-products"
+              className="rounded-lg border border-slate-200 p-4 dark:border-slate-700"
+            >
+              <h4 className="text-sm text-slate-500">Out of stock</h4>
+              <p className="mt-2 text-2xl font-bold tabular-nums break-all text-red-700 dark:text-red-300"
+                data-value={data.inventory.outOfStock}>
+                {data.inventory.outOfStock.toLocaleString()}
+              </p>
+            </article>
+          </div>
+
+          <h4 className="mt-4 font-semibold">Low-stock alerts</h4>
+
+          {data.inventory.lowStockProducts.length === 0 ? (
+            <p className="mt-2 text-sm text-slate-500">
+              No low-stock alerts.
+            </p>
+          ) : (
+            <>
+              <ul className="mt-3 divide-y divide-slate-200 dark:divide-slate-800">
+                {data.inventory.lowStockProducts.map(product => (
+                  <li
+                    key={product.id}
+                    className="flex flex-wrap items-center justify-between gap-3 py-3"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-medium break-words">{product.name}</p>
+                      <p className="text-xs text-slate-500 break-all">{product.sku}</p>
+                    </div>
+
+                    <div className="min-w-0 text-sm">
+                      <p className={`font-semibold break-all ${product.stock_quantity === 0
+                        ? 'text-red-700 dark:text-red-300'
+                        : 'text-amber-700 dark:text-amber-300'}`}>
+                        {product.stock_quantity === 0 ? 'Out of stock' : 'Low stock'}
+                      </p>
+                      <p className="break-all">
+                        Stock: {product.stock_quantity.toLocaleString()} {product.unit}
+                      </p>
+                      <p className="text-xs text-slate-500 break-all">
+                        Threshold: {product.low_stock_threshold.toLocaleString()}
+                      </p>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+
+              <p className="mt-3 text-xs text-slate-500">
+                Showing {data.inventory.lowStockProducts.length} of {data.inventory.lowStock} alerts.
+              </p>
+            </>
+          )}
+        </section>
+
+        <section className={cardClass} aria-label="Pipeline totals by currency">
+          <h3 className="text-lg font-semibold">Open pipeline by currency</h3>
+          {data.pipeline.byCurrency.length === 0 ? (
+            <p className="mt-2 text-sm text-slate-500">No open deals yet.</p>
+          ) : (
+            <ul className="mt-3 grid gap-3 sm:grid-cols-2">
+              {data.pipeline.byCurrency.map(bucket => <MoneyBucketView key={bucket.currency} label="open deal" bucket={bucket} />)}
+            </ul>
+          )}
+          {data.pipeline.wonByCurrency.length > 0 && (
+            <>
+              <h4 className="mt-5 text-sm font-semibold">Won deals by currency</h4>
+              <ul className="mt-2 grid gap-3 sm:grid-cols-2">
+                {data.pipeline.wonByCurrency.map(bucket => <MoneyBucketView key={bucket.currency} label="won deal" bucket={bucket} />)}
+              </ul>
+            </>
+          )}
+        </section>
+
       </div>
-
-      <section className={cardClass} aria-label="Inventory alerts">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h3 className="text-lg font-semibold">Inventory Overview</h3>
-          <Link
-            to="/inventory"
-            className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white"
-          >
-            View Inventory
-          </Link>
-        </div>
-
-        <div className="mt-4 grid gap-3 sm:grid-cols-3">
-          <article
-            data-kpi="active-products"
-            className="rounded-lg border border-slate-200 p-4 dark:border-slate-700"
-          >
-            <h4 className="text-sm text-slate-500">Active products</h4>
-            <p className="mt-2 text-2xl font-bold tabular-nums break-all"
-              data-value={data.inventory.activeProducts}>
-              {data.inventory.activeProducts.toLocaleString()}
-            </p>
-          </article>
-
-          <article
-            data-kpi="low-stock-products"
-            className="rounded-lg border border-slate-200 p-4 dark:border-slate-700"
-          >
-            <h4 className="text-sm text-slate-500">Low stock</h4>
-            <p className="mt-2 text-2xl font-bold tabular-nums break-all text-amber-700 dark:text-amber-300"
-              data-value={data.inventory.lowStock}>
-              {data.inventory.lowStock.toLocaleString()}
-            </p>
-            <p className="mt-1 text-xs text-slate-500">Includes out-of-stock products</p>
-          </article>
-
-          <article
-            data-kpi="out-of-stock-products"
-            className="rounded-lg border border-slate-200 p-4 dark:border-slate-700"
-          >
-            <h4 className="text-sm text-slate-500">Out of stock</h4>
-            <p className="mt-2 text-2xl font-bold tabular-nums break-all text-red-700 dark:text-red-300"
-              data-value={data.inventory.outOfStock}>
-              {data.inventory.outOfStock.toLocaleString()}
-            </p>
-          </article>
-        </div>
-
-        <h4 className="mt-6 font-semibold">Low-stock alerts</h4>
-
-        {data.inventory.lowStockProducts.length === 0 ? (
-          <p className="mt-2 text-sm text-slate-500">
-            No low-stock alerts.
-          </p>
-        ) : (
-          <>
-            <ul className="mt-3 divide-y divide-slate-200 dark:divide-slate-800">
-              {data.inventory.lowStockProducts.map(product => (
-                <li
-                  key={product.id}
-                  className="flex flex-wrap items-center justify-between gap-3 py-3"
-                >
-                  <div className="min-w-0">
-                    <p className="font-medium break-words">{product.name}</p>
-                    <p className="text-xs text-slate-500 break-all">{product.sku}</p>
-                  </div>
-
-                  <div className="min-w-0 text-sm">
-                    <p className={`font-semibold break-all ${product.stock_quantity === 0
-                      ? 'text-red-700 dark:text-red-300'
-                      : 'text-amber-700 dark:text-amber-300'}`}>
-                      {product.stock_quantity === 0 ? 'Out of stock' : 'Low stock'}
-                    </p>
-                    <p className="break-all">
-                      Stock: {product.stock_quantity.toLocaleString()} {product.unit}
-                    </p>
-                    <p className="text-xs text-slate-500 break-all">
-                      Threshold: {product.low_stock_threshold.toLocaleString()}
-                    </p>
-                  </div>
-                </li>
-              ))}
-            </ul>
-
-            <p className="mt-3 text-xs text-slate-500">
-              Showing {data.inventory.lowStockProducts.length} of {data.inventory.lowStock} alerts.
-            </p>
-          </>
-        )}
-      </section>
-
-      <section className={cardClass} aria-label="Pipeline totals by currency">
-        <h3 className="text-lg font-semibold">Open pipeline by currency</h3>
-        {data.pipeline.byCurrency.length === 0 ? (
-          <p className="mt-2 text-sm text-slate-500">No open deals yet.</p>
-        ) : (
-          <ul className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {data.pipeline.byCurrency.map(bucket => <MoneyBucketView key={bucket.currency} label="open deal" bucket={bucket} />)}
-          </ul>
-        )}
-        {data.pipeline.wonByCurrency.length > 0 && (
-          <>
-            <h4 className="mt-5 text-sm font-semibold">Won deals by currency</h4>
-            <ul className="mt-2 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {data.pipeline.wonByCurrency.map(bucket => <MoneyBucketView key={bucket.currency} label="won deal" bucket={bucket} />)}
-            </ul>
-          </>
-        )}
-      </section>
 
       <Suspense fallback={<p role="status" className={`${cardClass} text-slate-500`}>Loading charts…</p>}>
         <DashboardCharts

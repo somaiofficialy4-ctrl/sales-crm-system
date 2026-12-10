@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import type { AuthUser } from '../lib/auth';
-import { formatAmount, parseAmountMajor } from '../../shared/money';
+import { parseAmountMajor } from '../../shared/money';
+import { formatLedgerAmount } from '../lib/displayMoney';
 
 type Totals = {
   subtotal_minor: number;
@@ -332,7 +333,7 @@ export default function FinancialDocuments({ user, invoice = false }: { user: Au
                   {options.products.map(entry => <option key={entry.id} value={entry.id}>{entry.sku} · {entry.name}</option>)}
                 </select></div>
                 {product && <p className="mt-1 text-sm text-slate-500 break-words">
-                  Unit price {formatAmount(product.price_minor, product.currency)} {product.currency} · In stock {product.stock_quantity}
+                  Unit price {formatLedgerAmount(product.price_minor, product.currency)} · In stock {product.stock_quantity}
                 </p>}
                 <div className="mt-2 grid gap-2 sm:grid-cols-3">
                   <label>Quantity <input className={control} inputMode="numeric" required value={line.quantity} onChange={event => updateLine(line.key, { quantity: event.target.value })} /></label>
@@ -345,7 +346,7 @@ export default function FinancialDocuments({ user, invoice = false }: { user: Au
                   if (discount === null || tax === null) return null;
                   const total = BigInt(line.quantity) * BigInt(product.price_minor) - BigInt(discount) + BigInt(tax);
                   return total >= 0n && total <= BigInt(Number.MAX_SAFE_INTEGER)
-                    ? <p className="mt-2 text-sm">Estimated line total {formatAmount(Number(total), product.currency)}</p>
+                    ? <p className="mt-2 text-sm">Estimated line total {formatLedgerAmount(Number(total), product.currency)}</p>
                     : null;
                 })()}
                 {lines.length > 1 && <button type="button" className={`${button} mt-2`} onClick={() => setLines(current => current.filter(entry => entry.key !== line.key))}>Remove line {index + 1}</button>}
@@ -395,7 +396,11 @@ export default function FinancialDocuments({ user, invoice = false }: { user: Au
             {directory.records.map(record => <li key={record.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
               <div className="min-w-0 break-words">
                 <p className="font-medium">{record.customer_name}</p>
-                <p className="text-sm text-slate-500">{record.reference} · {record.status} · {formatAmount(record.total_minor, record.currency)} {record.currency}</p>
+                <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-slate-500">
+                  {invoice ? <span className="document-reference">{record.reference}</span> : <span>{record.reference}</span>}
+                  <span className="capitalize">{record.status}</span>
+                  <span>{formatLedgerAmount(record.total_minor, record.currency)}</span>
+                </p>
               </div>
               <button type="button" className={button} disabled={saving || selected === record.id} aria-label={`View ${record.reference}`} onClick={() => openRecord(record.id)}>View</button>
             </li>)}
@@ -412,12 +417,15 @@ export default function FinancialDocuments({ user, invoice = false }: { user: Au
 }
 
 function DocumentView({ record, invoice }: { record: Details; invoice: boolean }) {
-  const amount = (value: number) => formatAmount(value, record.currency);
+  const amount = (value: number) => formatLedgerAmount(value, record.currency);
   return <article className={`${box} space-y-5 break-words`} data-print-invoice={invoice && invoicePrint(record) ? '' : undefined}>
     <header className="flex flex-wrap justify-between gap-4">
       <div className="min-w-0">
         <h3 className="text-2xl font-semibold">{invoice ? 'Invoice' : 'Sale'}</h3>
-        <p>{record.reference}</p>
+        {invoice ? <div className="mt-2 min-w-0">
+          <p className="metric-label">Invoice number</p>
+          <p className="document-reference">{record.reference}</p>
+        </div> : <p>{record.reference}</p>}
       </div>
       <div>
         <p className="font-semibold capitalize">{record.status}</p>

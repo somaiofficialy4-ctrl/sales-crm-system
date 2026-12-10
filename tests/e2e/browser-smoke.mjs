@@ -2570,6 +2570,14 @@ try {
     await page.emulateMedia({ media: 'screen' });
     pass('Invoice print layout hides app chrome and fits desktop and mobile');
 
+    const issuedInvoices = await page.request.get(base + '/api/invoices?status=issued&search=Synthetic%20Batch%2005%20Buyer');
+    assert.equal(issuedInvoices.status(), 200);
+    const listed = (await issuedInvoices.json()).records;
+    assert.equal(listed.length, 1);
+    assert.equal(await invoice.locator('.document-reference').textContent(), listed[0].reference);
+    pass('Invoice number displays the full stored reference');
+
+
     await page.getByLabel('Search invoices', { exact: true }).fill('Synthetic Batch 05');
     await page.getByLabel('Status', { exact: true }).selectOption('issued');
     await page.getByRole('region', { name: 'Invoices directory' })
@@ -2815,6 +2823,38 @@ try {
 
     pass('Batch 06 reports exact cash flow and responsive layout');
 
+    const chart = report.locator('.workspace-chart svg[role="application"]');
+    const ticks = chart.locator('.recharts-yAxis-tick-labels .recharts-cartesian-axis-tick-value');
+    async function axisColorAndBounds() {
+      await ticks.first().waitFor();
+      return ticks.evaluateAll(elements => {
+        const svg = elements[0].ownerSVGElement.getBoundingClientRect();
+        return {
+          color: window.getComputedStyle(elements[0]).fill,
+          inside: elements.every(element => {
+            const tick = element.getBoundingClientRect();
+            return tick.left >= svg.left - 1 && tick.right <= svg.right + 1;
+          })
+        };
+      });
+    }
+
+    await checkLayout(320, 640);
+    const lightAxis = await axisColorAndBounds();
+    assert.equal(lightAxis.inside, true);
+    await page.getByRole('button', { name: 'Dark mode', exact: true }).click();
+    await page.waitForFunction(() => document.documentElement.classList.contains('dark'));
+    const darkAxis = await axisColorAndBounds();
+    assert.equal(darkAxis.inside, true);
+    assert.notEqual(darkAxis.color, lightAxis.color);
+    await page.getByRole('button', { name: 'Light mode', exact: true }).click();
+    await page.waitForFunction(() => !document.documentElement.classList.contains('dark'));
+    await checkLayout(768, 1024);
+    assert.equal((await axisColorAndBounds()).inside, true);
+    await checkLayout(1366, 768);
+    pass('Financial chart axes fit small mobile and tablet and adapt to both themes');
+
+
     const exportLink = page.getByRole('link', {
       name: 'Export CSV', exact: true
     });
@@ -2929,6 +2969,21 @@ try {
 
   pass('Desktop layout without horizontal overflow');
 
+  await page.getByRole('region', { name: 'Recent activity' }).waitFor();
+  await page.evaluate(() => window.scrollTo(0, 800));
+  await page.waitForFunction(() => window.scrollY > 0);
+  const customerLink = page.getByRole('navigation', { name: 'Application navigation' })
+    .getByRole('link', { name: 'Customers', exact: true });
+  await customerLink.focus();
+  await customerLink.press('Enter');
+  await page.getByRole('heading', { name: 'Customers', exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.scrollY), 0);
+  assert.equal(await page.locator('main').evaluate(element => element === document.activeElement), true);
+  pass('Keyboard module navigation resets scroll and moves focus to content');
+  await page.goto(base);
+  await dashboard();
+
+
   await checkLayout(390, 844);
 
   pass('Mobile layout without horizontal overflow');
@@ -3007,9 +3062,9 @@ try {
 
   pass('No uncaught browser JavaScript errors');
 
-  assert.equal(passed, 137);
+  assert.equal(passed, 140);
 
-  console.log(`BROWSER E2E: ${passed}/137 PASS`);
+  console.log(`BROWSER E2E: ${passed}/140 PASS`);
 
   await context.close();
 

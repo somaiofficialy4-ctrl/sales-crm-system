@@ -1,5 +1,5 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
-import { Routes, Route, Navigate, NavLink } from 'react-router-dom';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Routes, Route, Navigate, NavLink, useLocation } from 'react-router-dom';
 
 import Dashboard from './pages/Dashboard';
 import Login from './pages/Login';
@@ -29,7 +29,22 @@ const Assistant = lazy(() => import('./pages/Assistant'));
 const Settings = lazy(() => import('./pages/Settings'));
 const Tasks = lazy(() => import('./pages/Tasks'));
 
+function navClass({ isActive }: { isActive: boolean }) {
+  return `workspace-nav-link ${isActive ? 'workspace-nav-active' : ''}`;
+}
+
 export default function App() {
+  const { pathname } = useLocation();
+  const pageRef = useRef<HTMLElement>(null);
+  const previousPath = useRef(pathname);
+
+  useLayoutEffect(() => {
+    if (previousPath.current === pathname) return;
+    previousPath.current = pathname;
+    window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+    pageRef.current?.focus({ preventScroll: true });
+  }, [pathname]);
+
   const [user, setUser] = useState<AuthUser | null>(null);
   const [setupRequired, setSetupRequired] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -133,57 +148,51 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen md:flex bg-slate-50 dark:bg-slate-950">
-      <aside className="md:w-64 md:min-h-screen bg-white dark:bg-slate-900 border-b md:border-r border-slate-200 dark:border-slate-800 p-5">
-        <h1 className="text-2xl font-bold text-blue-600">
-          Sales CRM
-        </h1>
+    <div className="workspace min-h-screen lg:flex">
+      <aside className="workspace-sidebar lg:sticky lg:top-0 lg:max-h-screen lg:w-56 lg:shrink-0 lg:self-start lg:overflow-y-auto">
+        <h1 className="workspace-brand">Sales CRM</h1>
 
-        <p className="text-xs text-slate-500 mt-1 mb-6">
-          Business Management Platform
-        </p>
-
-        <nav aria-label="Application navigation" className="space-y-1">
+        <nav aria-label="Application navigation" className="workspace-nav">
           <NavLink
             to="/"
             end
-            className={({ isActive }) => `block rounded-lg px-4 py-3 ${isActive ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}
+            className={navClass}
           >
             Dashboard
           </NavLink>
           <NavLink
             to="/customers"
-            className={({ isActive }) => `block rounded-lg px-4 py-3 ${isActive ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}
+            className={navClass}
           >
             Customers
           </NavLink>
           <NavLink
             to="/contacts"
-            className={({ isActive }) => `block rounded-lg px-4 py-3 ${isActive ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}
+            className={navClass}
           >
             Contacts
           </NavLink>
           <NavLink
             to="/leads"
-            className={({ isActive }) => `block rounded-lg px-4 py-3 ${isActive ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}
+            className={navClass}
           >
             Leads
           </NavLink>
           <NavLink
             to="/deals"
-            className={({ isActive }) => `block rounded-lg px-4 py-3 ${isActive ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}
+            className={navClass}
           >
             Deals
           </NavLink>
           <NavLink
             to="/activities"
-            className={({ isActive }) => `block rounded-lg px-4 py-3 ${isActive ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}
+            className={navClass}
           >
             Activities
           </NavLink>
           <NavLink
             to="/business-profile"
-            className={({ isActive }) => `block rounded-lg px-4 py-3 ${isActive ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}
+            className={navClass}
           >
             Business Profile
           </NavLink>
@@ -191,43 +200,43 @@ export default function App() {
 
           <NavLink
             to="/products"
-            className={({ isActive }) => `block rounded-lg px-4 py-3 ${isActive ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}
+            className={navClass}
           >
             Products
           </NavLink>
           <NavLink
             to="/product-categories"
-            className={({ isActive }) => `block rounded-lg px-4 py-3 ${isActive ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}
+            className={navClass}
           >
             Categories
           </NavLink>
 
           <NavLink
             to="/inventory"
-            className={({ isActive }) => `block rounded-lg px-4 py-3 ${isActive ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}
+            className={navClass}
           >
             Inventory
           </NavLink>
 
-          <NavLink to="/sales" className={({ isActive }) => `block rounded-lg px-4 py-3 ${isActive ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}>Sales</NavLink>
-          <NavLink to="/invoices" className={({ isActive }) => `block rounded-lg px-4 py-3 ${isActive ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}>Invoices</NavLink>
+          <NavLink to="/sales" className={navClass}>Sales</NavLink>
+          <NavLink to="/invoices" className={navClass}>Invoices</NavLink>
 
           {(user.role === 'admin' || user.role === 'manager') && (
             <>
-              <NavLink to="/payments" className={({ isActive }) => `block rounded-lg px-4 py-3 ${isActive ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}>Payments</NavLink>
-              <NavLink to="/expenses" className={({ isActive }) => `block rounded-lg px-4 py-3 ${isActive ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}>Expenses</NavLink>
-              <NavLink to="/reports" className={({ isActive }) => `block rounded-lg px-4 py-3 ${isActive ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}>Reports</NavLink>
+              <NavLink to="/payments" className={navClass}>Payments</NavLink>
+              <NavLink to="/expenses" className={navClass}>Expenses</NavLink>
+              <NavLink to="/reports" className={navClass}>Reports</NavLink>
             </>
           )}
 
-          <NavLink to="/tasks" className={({ isActive }) => `block rounded-lg px-4 py-3 ${isActive ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}>Tasks</NavLink>
-          <NavLink to="/assistant" className={({ isActive }) => `block rounded-lg px-4 py-3 ${isActive ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}>AI Assistant</NavLink>
-          {user.role === 'admin' && <NavLink to="/settings" className={({ isActive }) => `block rounded-lg px-4 py-3 ${isActive ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}>Settings</NavLink>}
+          <NavLink to="/tasks" className={navClass}>Tasks</NavLink>
+          <NavLink to="/assistant" className={navClass}>AI Assistant</NavLink>
+          {user.role === 'admin' && <NavLink to="/settings" className={navClass}>Settings</NavLink>}
         </nav>
       </aside>
 
-      <main className="flex-1 min-w-0">
-        <header className="flex flex-wrap items-center justify-between gap-4 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-5 py-4">
+      <main ref={pageRef} tabIndex={-1} className="workspace-main flex-1 min-w-0">
+        <header className="workspace-topbar flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0">
             <p className="font-medium break-all">{user.email}</p>
             <p className="text-xs text-slate-500 capitalize">
@@ -253,7 +262,7 @@ export default function App() {
           </div>
         </header>
 
-        <section className="p-5 md:p-8">
+        <section className="workspace-content">
           {error && <p role="alert" className="text-red-600 mb-4">{error}</p>}
 
           <Suspense fallback={<p role="status">Loading page…</p>}>

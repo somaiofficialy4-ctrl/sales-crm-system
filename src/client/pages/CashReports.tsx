@@ -4,12 +4,13 @@ import type { AuthUser } from '../lib/auth';
 import { cashBox, cashButton, cashInput, cashPrimary, cashToday, useCashRead } from '../lib/cash';
 import { reportMetrics, signedMajor } from '../../shared/cash';
 import type { CashReport, ReportMetric } from '../../shared/cash';
+import { formatLedgerAmount } from '../lib/displayMoney';
 
 const metrics = Object.keys(reportMetrics) as ReportMetric[];
 const series = [
-  { key: 'sales', color: '#2563eb' },
-  { key: 'received', color: '#15803d' },
-  { key: 'expenses', color: '#b45309' }
+  { key: 'sales', color: 'var(--chart-blue)', dash: undefined },
+  { key: 'received', color: 'var(--chart-green)', dash: '5 3' },
+  { key: 'expenses', color: 'var(--chart-amber)', dash: '2 3' }
 ] as const;
 
 export default function CashReports({ user }: { user: AuthUser }) {
@@ -49,9 +50,9 @@ export default function CashReports({ user }: { user: AuthUser }) {
         {result.data.currencies.map(group => <section key={group.currency} aria-label={`${group.currency} report`} className={`${cashBox} space-y-4`}>
           <h3 className="text-xl font-semibold">{group.currency}</h3>
           <dl className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
-            {metrics.map(metric => <div className={cashBox} key={metric}>
-              <dt className="text-sm">{reportMetrics[metric]}</dt>
-              <dd className="font-semibold break-all">{signedMajor(group.totals[metric], group.currency)} {group.currency}</dd>
+            {metrics.map(metric => <div className="metric-card" key={metric}>
+              <dt className="metric-label">{reportMetrics[metric]}</dt>
+              <dd className="metric-value">{formatLedgerAmount(group.totals[metric], group.currency)}</dd>
             </div>)}
           </dl>
           <TrendChart group={group} />
@@ -60,7 +61,7 @@ export default function CashReports({ user }: { user: AuthUser }) {
             <ul className="divide-y divide-slate-200 dark:divide-slate-700">
               {group.categories.map(category => <li key={JSON.stringify([category.id, category.category])} className="flex flex-wrap justify-between gap-2 py-2">
                 <span className="min-w-0 break-words">{category.category}</span>
-                <span className="min-w-0 break-words">{signedMajor(category.net, group.currency)} {group.currency} net</span>
+                <span className="min-w-0 break-words">{formatLedgerAmount(category.net, group.currency)} net</span>
               </li>)}
             </ul>
           </div>}
@@ -77,22 +78,27 @@ function TrendChart({ group }: { group: CashReport['currencies'][number] }) {
   if (overflow) return <p>Trend values exceed the chart’s exact integer limit. Exact values are available in the CSV.</p>;
   const data = group.trends.map(point => ({
     date: point.date,
-    sales: Number(signedMajor(point.sales, group.currency)),
-    received: Number(signedMajor(point.received, group.currency)),
-    expenses: Number(signedMajor(point.expenses, group.currency))
+    sales: Number(point.sales),
+    received: Number(point.received),
+    expenses: Number(point.expenses)
   }));
+  const majorPerMinor = Number(signedMajor('1', group.currency));
+  const axisFormat = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 });
+  const tick = { fill: 'var(--chart-text)', fontSize: 11 };
   return <div className="min-w-0">
     <h4 className="font-semibold">Sales, payment and expense trends</h4>
-    <div className="h-64 min-w-0" aria-label={`Financial trends in ${group.currency}`}>
+    <div className="workspace-chart mt-2 h-64 min-w-0 sm:h-72" aria-label={`Financial trends in ${group.currency}`}>
       <ResponsiveContainer width="100%" height="100%" minWidth={0}>
-        <LineChart data={data} margin={{ top: 8, right: 12, bottom: 0, left: 0 }}>
-          <CartesianGrid strokeDasharray="3 3" />
-          <XAxis dataKey="date" minTickGap={20} />
-          <YAxis width={48} />
-          <Tooltip contentStyle={{ color: '#0f172a' }} />
-          <Legend />
-          {series.map(({ key, color }) =>
-            <Line key={key} type="linear" dataKey={key} name={reportMetrics[key]} stroke={color} dot={data.length === 1} isAnimationActive={false} />
+        <LineChart data={data} margin={{ top: 12, right: 14, bottom: 4, left: 8 }}>
+          <CartesianGrid stroke="var(--chart-grid)" vertical={false} />
+          <XAxis dataKey="date" tick={tick} tickMargin={7} minTickGap={24} axisLine={{ stroke: 'var(--chart-grid)' }} tickLine={false} />
+          <YAxis width="auto" tick={tick} tickMargin={8} tickLine={false} axisLine={false}
+            tickFormatter={value => axisFormat.format(Number(value) * majorPerMinor)} />
+          <Tooltip contentStyle={{ color: 'var(--chart-text)', backgroundColor: 'var(--chart-surface)', borderColor: 'var(--chart-grid)' }}
+            formatter={value => typeof value === 'number' ? formatLedgerAmount(value, group.currency) : String(value)} />
+          <Legend wrapperStyle={{ fontSize: 12, paddingTop: 8 }} />
+          {series.map(({ key, color, dash }) =>
+            <Line key={key} type="linear" dataKey={key} name={reportMetrics[key]} stroke={color} strokeWidth={2.5} strokeDasharray={dash} dot={data.length === 1} isAnimationActive={false} />
           )}
         </LineChart>
       </ResponsiveContainer>

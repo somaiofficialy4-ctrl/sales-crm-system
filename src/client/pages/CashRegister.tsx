@@ -6,7 +6,8 @@ import { allCashOptions, cashBox, cashButton, cashError, cashInput, cashPrimary,
 import type { Directory } from '../lib/cash';
 import { currencyCodes } from '../../shared/currency';
 import { paymentMethods } from '../../shared/cash';
-import { formatAmount, parseAmountMajor } from '../../shared/money';
+import { parseAmountMajor } from '../../shared/money';
+import { formatLedgerAmount } from '../lib/displayMoney';
 
 type Category = { id: string; name: string; archived: number };
 type Invoice = { id: string; reference: string; customer_name: string; currency: string; outstanding_minor: number; issue_date: string };
@@ -23,9 +24,9 @@ function methodLabel(method: string) {
 
 function EntryDetails({ entry }: { entry: Entry }) {
   return <dl className="grid gap-2 break-words sm:grid-cols-2">
-    <div><dt className="font-medium">Amount</dt><dd>{formatAmount(entry.amount_minor, entry.currency)} {entry.currency}</dd></div>
+    <div><dt className="font-medium">Amount</dt><dd>{formatLedgerAmount(entry.amount_minor, entry.currency)}</dd></div>
     <div><dt className="font-medium">Date and method</dt><dd>{entry.entry_date} · {methodLabel(entry.method)}</dd></div>
-    {entry.invoice_reference && <div><dt className="font-medium">Invoice</dt><dd>{entry.invoice_reference} · {entry.customer_name}</dd></div>}
+    {entry.invoice_reference && <div><dt className="font-medium">Invoice</dt><dd><span className="document-reference">{entry.invoice_reference}</span> · {entry.customer_name}</dd></div>}
     {entry.category_name && <div><dt className="font-medium">Category at recording</dt><dd>{entry.category_name}</dd></div>}
     {entry.reference && <div><dt className="font-medium">Reference</dt><dd>{entry.reference}</dd></div>}
     {(entry.notes || entry.description) && <div><dt className="font-medium">{entry.description ? 'Description' : 'Notes'}</dt><dd className="whitespace-pre-wrap">{entry.description || entry.notes}</dd></div>}
@@ -219,7 +220,7 @@ export default function CashRegister({ user, payment = false }: { user: AuthUser
             {invoices?.data?.map(record => <option value={record.id} key={record.id}>{record.customer_name} · {record.reference}</option>)}
           </select>
           {invoices?.data?.length === 0 && <p>No issued invoices with an outstanding balance.</p>}
-          {invoice && <p>Outstanding {formatAmount(invoice.outstanding_minor, invoice.currency)} {invoice.currency}</p>}
+          {invoice && <p>Outstanding {formatLedgerAmount(invoice.outstanding_minor, invoice.currency)}</p>}
         </div> : <>
           <div className="min-w-0"><label htmlFor="cash-category">Expense category</label>
             <select id="cash-category" className={cashInput} required value={categoryId} onChange={event => setCategoryId(event.target.value)}>
@@ -292,7 +293,7 @@ export default function CashRegister({ user, payment = false }: { user: AuthUser
           {directory.data.records.map(entry => <li className="flex flex-wrap items-center justify-between gap-2 py-3" key={entry.id}>
             <div className="min-w-0 break-words">
               <p className="font-medium">{payment ? entry.customer_name : entry.description}</p>
-              <p className="text-sm">{formatAmount(entry.amount_minor, entry.currency)} {entry.currency} · {entry.entry_date} · {entry.reversed_at ? 'Reversed' : 'Posted'}</p>
+              <p className="text-sm">{formatLedgerAmount(entry.amount_minor, entry.currency)} · {entry.entry_date} · {entry.reversed_at ? 'Reversed' : 'Posted'}</p>
             </div>
             <button className={cashButton} type="button" disabled={disabled} onClick={() => setSelected(entry.id)}>View {type}</button>
           </li>)}

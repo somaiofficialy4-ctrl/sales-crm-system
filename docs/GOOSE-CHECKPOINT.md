@@ -569,3 +569,12 @@ This supersedes all earlier next-action instructions.
 - Next: portfolio preparation using synthetic demonstration data.
 - No public push or deployment without explicit approval.
 - See Batch 07 documentation for remaining qualification limits.
+
+## P03D — Final Portfolio UI Polish
+
+- Complete at baseline `25dd55a`. Compact dashboard KPIs, shared workspace styling, exact financial displays, clearer charts and Kanban, labeled full invoice references, and route scroll and focus handling.
+- Automated tests: 247/247. Browser checks: 140/140. Combined: 387/387. Typecheck, lint, build and Git diff check passed.
+- The first browser run timed out locating Y-axis ticks. The selector now targets Recharts' dedicated tick-label group. The full rerun passed.
+- Browser checks verified chart bounds in both themes, tablet and mobile layout, full invoice references, keyboard navigation and absence of uncaught errors.
+- Synthetic databases removed. Persistent and portfolio demo databases were untouched. USD 0.00.
+- Changes remain uncommitted for manual review.
