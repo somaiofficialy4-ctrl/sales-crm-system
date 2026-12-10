@@ -44,6 +44,7 @@ type DashboardData = {
   customers: { active: number; activeContacts: number };
   leads: { total: number; byStatus: NamedCount };
   deals: { total: number; byStatus: NamedCount };
+  financial: { sales: MoneyBucket[]; invoices: MoneyBucket[] };
   pipeline: { byCurrency: MoneyBucket[]; wonByCurrency: MoneyBucket[] };
   activities: { total: number; byStatus: NamedCount; overdue: number };
   upcomingFollowUps: ActivityRow[];
@@ -162,6 +163,24 @@ export default function Dashboard() {
   return (
     <div className="space-y-6">
       {header}
+
+      <section aria-label="Sales and invoices overview" className={`${cardClass} space-y-3`}>
+        <h3 className="text-lg font-semibold">Sales and invoices</h3>
+        <div className="grid gap-4 sm:grid-cols-2">
+          {([
+            { name: 'Finalized sales', link: '/sales', buckets: data.financial.sales, label: 'sale' },
+            { name: 'Issued invoices', link: '/invoices', buckets: data.financial.invoices, label: 'invoice' }
+          ] as const).map(section => <div key={section.link} className="min-w-0 space-y-2">
+            <Link to={section.link} className="font-medium text-blue-700 dark:text-blue-300">{section.name}</Link>
+            {section.buckets.length
+              ? <ul className="space-y-2">{section.buckets.map(bucket =>
+                <MoneyBucketView key={bucket.currency} label={section.label} bucket={bucket} />
+              )}</ul>
+              : <p className="text-sm text-slate-500">No {section.name.toLowerCase()}.</p>}
+          </div>)}
+        </div>
+        <p className="text-sm text-slate-500">Payments are tracked separately when payment management is available.</p>
+      </section>
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4" aria-label="Key indicators">
         <article className={cardClass} data-kpi="active-customers">

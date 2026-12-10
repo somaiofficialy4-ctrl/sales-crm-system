@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { migrateFinancialRecords } from './financial';
 
 function enableWal(db: DatabaseSync) {
   const deadline = Date.now() + 5000;
@@ -43,7 +44,7 @@ export function openDatabase(path: string) {
     if (path !== ':memory:') enableWal(db);
     let version = Number(db.prepare('PRAGMA user_version').get()?.user_version);
 
-    if (version < 0 || version > 6) {
+    if (version < 0 || version > 7) {
       throw new Error('Unsupported database version');
     }
 
@@ -1372,7 +1373,20 @@ export function openDatabase(path: string) {
     }
 
     version = Number(db.prepare('PRAGMA user_version').get()?.user_version);
-    if (version !== 6) {
+    if (version === 6) {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        version = Number(db.prepare('PRAGMA user_version').get()?.user_version);
+        if (version === 6) migrateFinancialRecords(db);
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    }
+
+    version = Number(db.prepare('PRAGMA user_version').get()?.user_version);
+    if (version !== 7) {
       throw new Error('Unsupported database version after migration');
     }
 

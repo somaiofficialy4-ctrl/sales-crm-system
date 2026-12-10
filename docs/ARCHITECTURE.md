@@ -234,3 +234,27 @@ active, low-stock and out-of-stock product counts.
 The frontend provides stock overview, movement history, search,
 filters, pagination and explicit recovery for uncertain mutations.
 No automatic mutation retry is performed.
+
+## Batch 05 — Sales and invoices
+
+Schema V7 adds sales, sale items, invoices and invoice items. Composite
+foreign keys bind documents and line items to the configured business.
+Triggers preserve financial snapshots and prevent destructive changes.
+A transaction checks and applies each status transition with its audit
+events. Sales finalization and reversal write to the same inventory
+ledger as manual movements, with all stock changes in the same
+transaction. A live invoice blocks cancellation of its source sale.
+
+Sales drafts capture the product selling price and currency, and invoice
+drafts copy the underlying sale lines and capture billing contact data.
+The API validates amounts and computes totals using BigInt before
+storing safe integer minor units. Draft retries and repeated lifecycle
+commands are idempotent. A sale has at most one invoice, including its
+cancelled history.
+
+Sales staff can read invoices and create sales drafts. Administrators
+and managers control financial lifecycle changes and invoice creation.
+The dashboard reports finalized sales and issued invoices separately
+by currency. Invoices have a print stylesheet and use the browser's
+print dialog for printing or saving a PDF. Payment management remains
+outside this batch. See [Batch 05](BATCH-05.md) for the API and decisions.

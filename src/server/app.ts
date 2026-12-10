@@ -9,6 +9,7 @@ import type {
 import type { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import helmet from 'helmet';
+import { FinancialError, registerFinancialRoutes } from './routes-financial';
 import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 
@@ -1573,12 +1574,7 @@ export function createApp(db: DatabaseSync) {
       overflow: boolean;
     };
 
-    function aggregatePerCurrency(status: 'open' | 'won'): SafeBucket[] {
-      const rows = db.prepare(`
-        SELECT currency, CAST(amount_minor AS TEXT) AS amount_minor_text FROM deals
-        WHERE business_id = ? AND archived = 0 AND status = ?
-        ORDER BY currency ASC, id ASC
-      `).all(businessId, status) as { currency: string; amount_minor_text: string }[];
+    function aggregatePerCurrency(rows: { currency: string; amount_minor_text: string }[]): SafeBucket[] {
       const grouped = new Map<string, { count: number; total: bigint }>();
       for (const row of rows) {
         const cur = String(row.currency);
@@ -1612,8 +1608,23 @@ export function createApp(db: DatabaseSync) {
       return out;
     }
 
-    const pipelineByCurrency = aggregatePerCurrency('open');
-    const wonByCurrency = aggregatePerCurrency('won');
+    const dealAmounts = db.prepare(`
+      SELECT currency, CAST(amount_minor AS TEXT) AS amount_minor_text FROM deals
+      WHERE business_id = ? AND archived = 0 AND status = ?
+      ORDER BY currency ASC, id ASC
+    `);
+    const pipelineByCurrency = aggregatePerCurrency(dealAmounts.all(businessId, 'open') as { currency: string; amount_minor_text: string }[]);
+    const wonByCurrency = aggregatePerCurrency(dealAmounts.all(businessId, 'won') as { currency: string; amount_minor_text: string }[]);
+    const financial = {
+      sales: aggregatePerCurrency(db.prepare(`
+        SELECT currency, CAST(total_minor AS TEXT) AS amount_minor_text
+        FROM sales WHERE business_id = ? AND status = 'finalized'
+      `).all(businessId) as { currency: string; amount_minor_text: string }[]),
+      invoices: aggregatePerCurrency(db.prepare(`
+        SELECT currency, CAST(total_minor AS TEXT) AS amount_minor_text
+        FROM invoices WHERE business_id = ? AND status = 'issued'
+      `).all(businessId) as { currency: string; amount_minor_text: string }[])
+    };
 
     const activityStatusRows = db.prepare(`
       SELECT status, COUNT(*) AS n FROM activities
@@ -1678,6 +1689,7 @@ export function createApp(db: DatabaseSync) {
       customers: { active: activeCustomers, activeContacts },
       leads: { total: totalLeads, byStatus: leadsByStatus },
       deals: { total: totalDeals, byStatus: dealsByStatus },
+      financial,
       pipeline: { byCurrency: pipelineByCurrency, wonByCurrency },
       activities: {
         total: totalActivities,
@@ -2745,34 +2757,10 @@ export function createApp(db: DatabaseSync) {
       const id = randomUUID();
       const now = new Date().toISOString();
 
-      const result = db.prepare(`
-        INSERT INTO inventory_movements (
-          rowid, id, business_id, product_id,
-          ledger_seq, movement_type,
-          quantity_delta, quantity_before, quantity_after,
-          reason, created_by, created_at
-        )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        nextInventoryRowid('inventory_movements'),
-        id, businessId, values.product_id,
-        Number(sequence), values.movement_type,
-        Number(delta), Number(before), Number(after),
-        values.reason, session.id, now
-      );
-
-      if (result.changes !== 1) {
-        throw new Error('Movement insert failed');
-      }
-
-      const updated = db.prepare(`
-        SELECT stock_quantity FROM products
-        WHERE id = ? AND business_id = ?
-      `).get(values.product_id, businessId);
-
-      if (!updated || updated.stock_quantity !== Number(after)) {
-        throw new Error('Inventory stock postcondition failed');
-      }
+      appendInventoryMovement({
+        id, businessId, productId: values.product_id, type: values.movement_type,
+        sequence, before, delta, after, reason: values.reason, actor: session.id, now
+      });
 
       audit(session.id, 'inventory_movement_created');
 
@@ -2791,6 +2779,78 @@ export function createApp(db: DatabaseSync) {
     } catch (error) {
       db.exec('ROLLBACK');
       throw error;
+    }
+  });
+
+  function appendInventoryMovement({
+    id, businessId, productId, type, sequence, before, delta, after, reason, actor, now
+  }: {
+    id: string; businessId: string; productId: string;
+    type: 'in' | 'out' | 'adjustment'; sequence: bigint;
+    before: bigint; delta: bigint; after: bigint; reason: string; actor: string; now: string;
+  }) {
+    const result = db.prepare(`
+      INSERT INTO inventory_movements (
+        rowid, id, business_id, product_id,
+        ledger_seq, movement_type,
+        quantity_delta, quantity_before, quantity_after,
+        reason, created_by, created_at
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      nextInventoryRowid('inventory_movements'),
+      id, businessId, productId,
+      Number(sequence), type,
+      Number(delta), Number(before), Number(after),
+      reason, actor, now
+    );
+
+    if (result.changes !== 1) {
+      throw new Error('Movement insert failed');
+    }
+
+    const updated = db.prepare(`
+      SELECT stock_quantity FROM products
+      WHERE id = ? AND business_id = ?
+    `).get(productId, businessId);
+
+    if (!updated || updated.stock_quantity !== Number(after)) {
+      throw new Error('Inventory stock postcondition failed');
+    }
+
+  }
+
+  registerFinancialRoutes(app, db, {
+    getSession,
+    businessId: inventoryBusinessId,
+    audit,
+    moveStock({ productId, businessId, actor, delta, reason, now }) {
+      const product = db.prepare(`
+        SELECT stock_quantity FROM products WHERE id = ? AND business_id = ? AND archived = 0
+      `).get(productId, businessId);
+      if (!product) throw new FinancialError(409, 'Stock movement requires an active product');
+
+      const before = BigInt(Number(product.stock_quantity));
+      const after = before + delta;
+      const previous = db.prepare(`
+        SELECT ledger_seq, quantity_after FROM inventory_movements WHERE product_id = ? AND business_id = ?
+        ORDER BY ledger_seq DESC LIMIT 1
+      `).get(productId, businessId);
+
+      if (BigInt(Number(previous?.quantity_after ?? 0)) !== before) {
+        throw new Error('Inventory ledger balance mismatch');
+      }
+
+      const sequence = BigInt(Number(previous?.ledger_seq ?? 0)) + 1n;
+      if (after < 0n) throw new FinancialError(409, 'Insufficient stock for sale');
+      if (after > BigInt(Number.MAX_SAFE_INTEGER) || sequence > BigInt(Number.MAX_SAFE_INTEGER)) {
+        throw new FinancialError(409, 'Stock or ledger sequence exceeds safe limit');
+      }
+
+      appendInventoryMovement({
+        id: randomUUID(), businessId, productId, type: delta > 0n ? 'in' : 'out',
+        sequence, before, delta, after, reason, actor, now
+      });
     }
   });
 

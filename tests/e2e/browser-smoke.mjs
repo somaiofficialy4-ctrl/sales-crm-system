@@ -2494,6 +2494,94 @@ try {
 
   }
 
+  // Batch 05 sale and invoice workflow.
+  {
+    const identity = await page.request.get(base + '/api/auth/me');
+    assert.equal(identity.status(), 200);
+    const headers = { Origin: base, 'X-CSRF-Token': (await identity.json()).csrfToken };
+    const post = (path, data) => page.request.post(base + path, { headers, data });
+    const customer = await post('/api/customers', { name: 'Synthetic Batch 05 Buyer', type: 'company' });
+    assert.equal(customer.status(), 201);
+    const productIds = [];
+
+    for (const sku of ['BROWSER-05-A', 'BROWSER-05-B']) {
+      const product = await post('/api/products', {
+        name: sku, sku, price_minor: 1000, cost_minor: 0, currency: 'USD'
+      });
+      assert.equal(product.status(), 201);
+      const id = (await product.json()).id;
+      productIds.push(id);
+      const movement = await post('/api/inventory/movements', {
+        product_id: id, quantity: 6, movement_type: 'in', reason: 'Synthetic opening stock'
+      });
+      assert.equal(movement.status(), 201);
+    }
+
+    const navigation = page.getByRole('navigation', { name: 'Application navigation' });
+    await navigation.getByRole('link', { name: 'Sales', exact: true }).click();
+    await page.getByRole('button', { name: 'Create sale draft' }).click();
+    await page.getByLabel('Customer', { exact: true }).selectOption((await customer.json()).id);
+    const firstLine = page.getByRole('group', { name: 'Line 1', exact: true });
+    await firstLine.getByLabel('Product').selectOption(productIds[0]);
+    await firstLine.getByLabel('Quantity').fill('2');
+    await firstLine.getByLabel('Discount').fill('1.00');
+    await firstLine.getByLabel('Tax').fill('0.40');
+    await page.getByRole('button', { name: 'Add line', exact: true }).click();
+    const secondLine = page.getByRole('group', { name: 'Line 2', exact: true });
+    await secondLine.getByLabel('Product').selectOption(productIds[1]);
+    await checkLayout(320, 640);
+    await page.getByRole('button', { name: 'Save draft' }).click();
+    await page.getByText('Draft sale saved.', { exact: true }).waitFor();
+    const saleDetail = page.getByRole('region', { name: 'Sale details' });
+    await saleDetail.getByText('BROWSER-05-B', { exact: true }).first().waitFor();
+    pass('Sales creates a multi-line draft on mobile');
+
+    page.once('dialog', dialog => dialog.accept());
+    await saleDetail.getByRole('button', { name: 'Finalize sale' }).click();
+    await saleDetail.getByText('finalized', { exact: true }).waitFor();
+    for (const [index, id] of productIds.entries()) {
+      const result = await page.request.get(base + '/api/products/' + id);
+      assert.equal((await result.json()).stock_quantity, index === 0 ? 4 : 5);
+    }
+    pass('Finalizing a sale deducts ledger stock');
+
+    await navigation.getByRole('link', { name: 'Invoices', exact: true }).click();
+    await page.getByRole('button', { name: 'Create invoice draft' }).click();
+    const source = page.getByLabel('Finalized sale', { exact: true });
+    await source.locator('option').filter({ hasText: 'Synthetic Batch 05 Buyer' }).waitFor({ state: 'attached' });
+    await source.selectOption({ index: 1 });
+    await page.getByRole('button', { name: 'Save draft' }).click();
+    await page.getByText('Draft invoice saved.', { exact: true }).waitFor();
+
+    const invoice = page.getByRole('region', { name: 'Invoice details' });
+    page.once('dialog', dialog => dialog.accept());
+    await invoice.getByRole('button', { name: 'Issue invoice' }).click();
+    const print = invoice.getByRole('button', { name: 'Print / Save as PDF' });
+    await print.waitFor();
+    await invoice.getByText('Synthetic Batch 05 Buyer', { exact: true }).waitFor();
+    pass('Invoices generates and issues a snapshot from a finalized sale');
+
+    await checkLayout(320, 640);
+    await checkLayout(1366, 768);
+    await page.emulateMedia({ media: 'print' });
+    await invoice.locator('[data-print-invoice]').waitFor({ state: 'visible' });
+    assert.equal(await navigation.isVisible(), false);
+    assert.equal(await print.isVisible(), false);
+    await page.emulateMedia({ media: 'screen' });
+    pass('Invoice print layout hides app chrome and fits desktop and mobile');
+
+    await page.getByLabel('Search invoices', { exact: true }).fill('Synthetic Batch 05');
+    await page.getByLabel('Status', { exact: true }).selectOption('issued');
+    await page.getByRole('region', { name: 'Invoices directory' })
+      .getByText('Synthetic Batch 05 Buyer', { exact: true }).waitFor();
+    await page.goto(base);
+    const finance = page.getByRole('region', { name: 'Sales and invoices overview' });
+    const totals = finance.getByText('29.40 USD', { exact: true });
+    await totals.nth(1).waitFor();
+    assert.equal(await totals.count(), 2);
+    pass('Invoice search and status filters and separate dashboard totals');
+  }
+
   await page.goto(base);
 
   await checkLayout(1366, 768);
@@ -2578,9 +2666,9 @@ try {
 
   pass('No uncaught browser JavaScript errors');
 
-  assert.equal(passed, 120);
+  assert.equal(passed, 125);
 
-  console.log(`BROWSER E2E: ${passed}/120 PASS`);
+  console.log(`BROWSER E2E: ${passed}/125 PASS`);
 
   await context.close();
 

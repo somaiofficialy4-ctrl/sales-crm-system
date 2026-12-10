@@ -2,7 +2,7 @@
 
 ## Current status
 
-Batch 04D is complete at baseline `7950bb3` with uncommitted audit fixes and documentation. See the final entry below.
+Batch 05 is complete at baseline `181edc1` with uncommitted implementation and documentation. See the final entry below.
 
 ## Historical status — Batch 03B.1
 
@@ -478,3 +478,44 @@ This supersedes all earlier next-action instructions.
 - Temporary test databases removed. Schema V6. No production database changes.
 - Strict Free Mode: USD 0.00. No new dependencies.
 - Next action: review the uncommitted Batch 04D changes. No commit, push, deployment or Batch 05 work.
+
+## Batch 05 implementation checkpoint
+
+- Baseline main `181edc1`. Scope and business decisions in [Batch 05](BATCH-05.md).
+- 05A–05C migration and backend implemented. Targeted finance tests initially passed 3/3 against synthetic data.
+- 05D frontend and dashboard implemented. Two new sidebar links initially failed typecheck with `TS2304: Cannot find name 'navLinkClass'`; corrected to use the existing active-state styling.
+- Next action: complete browser coverage, rerun relevant checks, and record verified results for 05E.
+
+## Batch 05 final checkpoint — 2026-12-10
+
+- 05A–05E complete. V7 migration adds sales, invoices and immutable line snapshots.
+- Finalization and reversal use the existing inventory ledger with transactional audit logging. Invoice duplicate prevention, lifecycle and print layout are implemented.
+- Sales and Invoices pages and separate per-currency dashboard totals are functional.
+- Automated tests: 236/236 PASS across 19 files. Browser E2E: 125/125 PASS. Combined: 361/361 PASS.
+- Typecheck, lint, build and diff check PASS. No skipped checks or uncaught browser errors reported. Desktop and mobile overflow checks passed.
+- Temporary synthetic databases removed. Production database untouched.
+- Strict Free Mode: USD 0.00. No dependencies added.
+- Next action: review Batch 05 changes. No commit, push, deployment or Batch 06 work.
+
+## Batch 05 final integrity review — 2026-12-10
+
+- Reviewed financial migration, API and inventory integration.
+- Added sale and invoice insert postconditions.
+- Added financial status update postconditions.
+- Added inventory ledger balance consistency checks.
+- Added two rollback regression tests using synthetic databases.
+- Financial integration tests: 6/6 PASS.
+- Full automated tests: 236/236 PASS across 19 files.
+- Browser E2E: 125/125 PASS.
+- Combined validation: 361/361 PASS.
+- Typecheck, lint, production build and diff check: PASS.
+- Startup verification: 1424 ms.
+- Production build: 533 ms.
+- No uncaught browser errors or layout overflow.
+- Temporary test database removed.
+- Schema remains V7.
+- Ledger mismatch guard has no dedicated regression test.
+- Invoice printing verified through browser print media emulation.
+- Strict Free Mode: USD 0.00 additional cost.
+- No Codex usage during manual integrity fixes.
+- Next batch: Batch 06 — Payments, Expenses and Reports.

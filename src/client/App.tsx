@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Routes, Route, Navigate, NavLink } from 'react-router-dom';
 
 import Dashboard from './pages/Dashboard';
+import FinancialDocuments from './pages/FinancialDocuments';
 import BusinessProfile from './pages/BusinessProfile';
 import Customers from './pages/Customers';
 import Contacts from './pages/Contacts';
@@ -26,8 +27,6 @@ const modules = [
   'Customers',
   'Contacts',
   'Deals',
-  'Sales',
-  'Invoices',
   'Payments',
   'Expenses',
   'Tasks',
@@ -215,6 +214,9 @@ export default function App() {
             Inventory
           </NavLink>
 
+          <NavLink to="/sales" className={({ isActive }) => `block rounded-lg px-4 py-3 ${isActive ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}>Sales</NavLink>
+          <NavLink to="/invoices" className={({ isActive }) => `block rounded-lg px-4 py-3 ${isActive ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}>Invoices</NavLink>
+
           <div className="grid grid-cols-2 md:grid-cols-1 gap-1">
             {modules.map(module => (
               <div
@@ -268,6 +270,8 @@ export default function App() {
             <Route path="/deals" element={<Deals user={user} />} />
             <Route path="/activities" element={<Activities user={user} />} />
             <Route path="/products" element={<Products user={user} />} />
+            <Route path="/sales" element={<FinancialDocuments key="sales" user={user} />} />
+            <Route path="/invoices" element={<FinancialDocuments key="invoices" user={user} invoice />} />
             <Route path="/inventory" element={<Inventory user={user} />} />
             <Route path="/product-categories" element={<ProductCategories user={user} />} />
             <Route path="*" element={<Navigate to="/" replace />} />

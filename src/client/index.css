@@ -29,3 +29,41 @@ button:disabled {
   outline: 2px solid #2563eb;
   outline-offset: 3px;
 }
+
+@media print {
+  body:has([data-print-invoice]),
+  body:has([data-print-invoice]) #root > div,
+  [data-print-invoice] {
+    background: white !important;
+    color: black !important;
+  }
+
+  #root > div:has([data-print-invoice]) {
+    display: block;
+    min-height: 0;
+  }
+
+  #root > div:has([data-print-invoice]) > aside,
+  main:has([data-print-invoice]) > header,
+  main:has([data-print-invoice]) > section > :not([data-financial-page]),
+  [data-financial-page]:has([data-print-invoice]) > :not([data-financial-details]),
+  [data-financial-details]:has([data-print-invoice]) > :not([data-print-invoice]) {
+    display: none !important;
+  }
+
+  main:has([data-print-invoice]) > section,
+  [data-print-invoice] {
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+  }
+
+  [data-print-invoice] [data-financial-lines] {
+    overflow: visible;
+  }
+
+  [data-print-invoice] tr,
+  [data-print-invoice] dl {
+    break-inside: avoid;
+  }
+}

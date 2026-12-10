@@ -427,7 +427,7 @@ describe('Inventory movement API', () => {
       .toHaveLength(0);
 
     expect(db.prepare('PRAGMA user_version').get())
-      .toEqual({ user_version: 6 });
+      .toEqual({ user_version: 7 });
   });
 
   it('allows manager writes and restricts sales to read-only access', async () => {
