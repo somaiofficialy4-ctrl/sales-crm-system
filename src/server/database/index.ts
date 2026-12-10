@@ -43,7 +43,7 @@ export function openDatabase(path: string) {
     if (path !== ':memory:') enableWal(db);
     let version = Number(db.prepare('PRAGMA user_version').get()?.user_version);
 
-    if (version < 0 || version > 5) {
+    if (version < 0 || version > 6) {
       throw new Error('Unsupported database version');
     }
 
@@ -668,6 +668,11 @@ export function openDatabase(path: string) {
         if (version === 4) {
           // Recheck foreign keys inside the transaction before touching
           // schema (V4 might have been seeded by a bypassing writer).
+          const integrity = db.prepare('PRAGMA integrity_check').all();
+          if (integrity.length !== 1 || integrity[0]?.integrity_check !== 'ok') {
+            throw new Error('Inventory pre-migration check failed: database integrity');
+          }
+
           const fkViolations = db.prepare('PRAGMA foreign_key_check').all();
           if (fkViolations.length > 0) {
             throw new Error(
@@ -676,20 +681,22 @@ export function openDatabase(path: string) {
           }
 
           // Fetch existing movements grouped per product ordered by rowid.
-          const existing = db.prepare(`
+          const existingStmt = db.prepare(`
             SELECT rowid AS rid,
                    business_id, product_id, movement_type,
                    quantity_delta, quantity_before, quantity_after
             FROM inventory_movements
             ORDER BY business_id, product_id, rowid
-          `).all() as Array<{
-            rid: number;
+          `);
+          existingStmt.setReadBigInts(true);
+          const existing = existingStmt.all() as Array<{
+            rid: bigint;
             business_id: string;
             product_id: string;
             movement_type: string;
-            quantity_delta: number;
-            quantity_before: number;
-            quantity_after: number;
+            quantity_delta: bigint;
+            quantity_before: bigint;
+            quantity_after: bigint;
           }>;
 
           // Fetch products for cross-reference.
@@ -711,7 +718,7 @@ export function openDatabase(path: string) {
             list.push(m);
             byProduct.set(k, list);
           }
-          const ledgerSeqByRowid = new Map<number, number>();
+          const ledgerSeqByRowid = new Map<bigint, number>();
           for (const [k, list] of byProduct.entries()) {
             const [biz, prod] = JSON.parse(k) as [string, string];
             const productInfo = productMap.get(prod);
@@ -836,7 +843,10 @@ export function openDatabase(path: string) {
             if (ledgerSeq === undefined) {
               throw new Error('Inventory migration: missing ledger sequence');
             }
-            insertV5.run(ledgerSeq, m.rid);
+            const result = insertV5.run(ledgerSeq, m.rid);
+            if (result.changes !== 1) {
+              throw new Error('Inventory migration: movement copy failed');
+            }
           }
           db.exec('DROP TABLE inventory_movements');
           db.exec('ALTER TABLE inventory_movements_v5 RENAME TO inventory_movements');
@@ -857,7 +867,7 @@ export function openDatabase(path: string) {
             -- ============================================================
             CREATE TRIGGER products_initial_stock_zero
               BEFORE INSERT ON products
-              WHEN NEW.stock_quantity <> 0
+              WHEN NEW.stock_quantity IS NOT 0
               BEGIN
                 SELECT RAISE(ABORT, 'New products must start with stock_quantity = 0');
               END;
@@ -1155,7 +1165,7 @@ export function openDatabase(path: string) {
             CREATE TRIGGER products_stock_requires_movement
               BEFORE UPDATE OF stock_quantity ON products
               WHEN NEW.stock_quantity IS NOT OLD.stock_quantity
-                AND NEW.stock_quantity <> COALESCE(
+                AND NEW.stock_quantity IS NOT COALESCE(
                   (SELECT quantity_after FROM inventory_movements
                    WHERE product_id = NEW.id AND business_id = NEW.business_id
                    ORDER BY ledger_seq DESC LIMIT 1),
@@ -1238,12 +1248,132 @@ export function openDatabase(path: string) {
 
             PRAGMA user_version = 5;
           `);
+
+          const finalIntegrity = db.prepare('PRAGMA integrity_check').all();
+          if (finalIntegrity.length !== 1 || finalIntegrity[0]?.integrity_check !== 'ok') {
+            throw new Error('Inventory migration: database integrity check failed');
+          }
+
+          if (db.prepare('PRAGMA foreign_key_check').all().length !== 0) {
+            throw new Error('Inventory migration: foreign key check failed');
+          }
         }
         db.exec('COMMIT');
       } catch (error) {
         db.exec('ROLLBACK');
         throw error;
       }
+    }
+
+
+    version = Number(db.prepare('PRAGMA user_version').get()?.user_version);
+
+    // Migration from V5 to V6: NULL-safe inventory stock guards.
+    // Preserve existing rows and reject inconsistent inventory.
+    if (version === 5) {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        version = Number(db.prepare('PRAGMA user_version').get()?.user_version);
+
+        if (version === 5) {
+          const integrity = db.prepare('PRAGMA integrity_check').all();
+          if (integrity.length !== 1 || integrity[0]?.integrity_check !== 'ok') {
+            throw new Error('V6 migration: database integrity check failed');
+          }
+
+          if (db.prepare('PRAGMA foreign_key_check').all().length !== 0) {
+            throw new Error('V6 migration: foreign key check failed');
+          }
+
+          const invalidChain = db.prepare(`
+            WITH ordered AS (
+              SELECT ledger_seq, quantity_before,
+                     ROW_NUMBER() OVER (
+                       PARTITION BY business_id, product_id
+                       ORDER BY ledger_seq
+                     ) AS expected_seq,
+                     LAG(quantity_after, 1, 0) OVER (
+                       PARTITION BY business_id, product_id
+                       ORDER BY ledger_seq
+                     ) AS expected_before
+              FROM inventory_movements
+            )
+            SELECT 1 FROM ordered
+            WHERE ledger_seq IS NOT expected_seq
+               OR quantity_before IS NOT expected_before
+            LIMIT 1
+          `).get();
+
+          if (invalidChain) {
+            throw new Error('V6 migration: inconsistent inventory chain');
+          }
+
+          const invalidStock = db.prepare(`
+            SELECT 1 FROM products AS p
+            WHERE p.stock_quantity IS NOT COALESCE(
+              (SELECT m.quantity_after
+               FROM inventory_movements AS m
+               WHERE m.product_id = p.id
+                 AND m.business_id = p.business_id
+               ORDER BY m.ledger_seq DESC LIMIT 1),
+              0
+            )
+            LIMIT 1
+          `).get();
+
+          if (invalidStock) {
+            throw new Error('V6 migration: inconsistent product stock');
+          }
+
+          db.exec(`
+            DROP TRIGGER products_initial_stock_zero;
+            DROP TRIGGER products_stock_requires_movement;
+
+            CREATE TRIGGER products_initial_stock_zero
+              BEFORE INSERT ON products
+              WHEN typeof(NEW.stock_quantity) <> 'integer'
+                OR NEW.stock_quantity IS NOT 0
+              BEGIN
+                SELECT RAISE(ABORT, 'New products must start with stock_quantity = 0');
+              END;
+
+            CREATE TRIGGER products_stock_requires_movement
+              BEFORE UPDATE OF stock_quantity ON products
+              WHEN typeof(NEW.stock_quantity) <> 'integer'
+                OR NEW.stock_quantity IS NOT COALESCE(
+                  (SELECT quantity_after FROM inventory_movements
+                   WHERE product_id = NEW.id
+                     AND business_id = NEW.business_id
+                   ORDER BY ledger_seq DESC LIMIT 1),
+                  0
+                )
+              BEGIN
+                SELECT RAISE(ABORT, 'Direct stock changes are prohibited; use inventory movements');
+              END;
+          `);
+
+          const finalIntegrity = db.prepare('PRAGMA integrity_check').all();
+          if (finalIntegrity.length !== 1 || finalIntegrity[0]?.integrity_check !== 'ok') {
+            throw new Error('V6 migration: final integrity check failed');
+          }
+
+          if (db.prepare('PRAGMA foreign_key_check').all().length !== 0) {
+            throw new Error('V6 migration: final foreign key check failed');
+          }
+
+          db.exec('PRAGMA user_version = 6');
+        }
+
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    }
+
+    version = Number(db.prepare('PRAGMA user_version').get()?.user_version);
+    if (version !== 6) {
+      throw new Error('Unsupported database version after migration');
     }
 
     return db;

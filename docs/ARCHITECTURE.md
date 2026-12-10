@@ -181,3 +181,17 @@ Professional white and blue interface.
 Responsive sidebar navigation.
 Dashboard cards, charts, searchable tables and forms.
 Support light and dark themes.
+
+
+## Phase 4 additions — Schema V6 (Batch 04A-3)
+
+- Transactional historical V5 to V6 migration.
+- Integrity, foreign-key, ledger continuity and stock checks.
+- NULL-safe stock triggers.
+- Exact signed 64-bit historical rowid preservation.
+- Latest ledger quantity_after is the stock invariant; no SUM or TOTAL.
+- Products, categories and inventory ledger database foundation complete.
+- API and frontend implementation deferred to 04B and 04C.
+- Historical rowid -1 compatibility must be considered by future
+  transactional insert operations.
+- See docs/BATCH-04A-RESULT.md for validation and limitations.

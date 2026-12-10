@@ -1,7 +1,7 @@
 # Batch 04 — Products and Inventory
 
-Status: IN PROGRESS. 04A-1 complete in this batch. 04A-2, 04A-3, 04B, 04C,
-04D pending.
+Status: IN PROGRESS. 04A-1, 04A-2 and 04A-3 implementation
+and validation complete. 04B, 04C and 04D pending.
 
 ## Roadmap
 
@@ -28,7 +28,7 @@ Tables, columns, constraints, indexes only. No triggers.
   (trim nonempty), `created_by` FK to `users(id)`, `created_at`. No archive
   column.
 
-### 04A-2 — Inventory triggers, atomic stock updates, DB security (COMPLETE in this batch)
+### 04A-2 — Inventory triggers, atomic stock updates, DB security (COMPLETE)
 
 - `BEFORE INSERT ON inventory_movements`: duplicate-id rejection, product
   ownership/active validation, stale `quantity_before` rejection, safe-integer
@@ -36,16 +36,18 @@ Tables, columns, constraints, indexes only. No triggers.
 - `AFTER INSERT ON inventory_movements`: atomic update of
   `products.stock_quantity = NEW.quantity_after`.
 - `BEFORE UPDATE OF stock_quantity ON products`: require
-  `NEW.stock_quantity = COALESCE(SUM(quantity_delta),0)` over the ledger.
+  stock to match the latest ledger movement's `quantity_after`, or zero.
 - Immutability, archive and hard-delete triggers; `INSERT OR REPLACE` /
   `REPLACE` / `INSERT OR IGNORE` rejection.
 - Initial `stock_quantity = 0` enforced on product creation.
 - Full regression suite for the above.
 
-### 04A-3 — Regression, browser E2E and documentation (pending)
+### 04A-3 — Database hardening and regression (COMPLETE)
 
-Full regression sweep, browser E2E for products/categories/inventory,
-Phase 4 documentation.
+Schema V6 migration, exact 64-bit rowid preservation, NULL-safe stock
+guards, historical V5 fixture, migration rollback and security tests.
+Full automated and existing browser regression passed.
+Product/category/inventory browser tests are deferred to 04B–04D.
 
 ### 04B / 04C / 04D (pending)
 
@@ -92,4 +94,4 @@ dashboard; full security review and Phase 4 documentation.
   tests read it and verify `user_version = 4`, no V5 triggers, and
   every CRM and inventory record preserved across the migration.
 - Exact schema-version assertions updated from 4 to 5; unsupported range
-  widened to `[-1, 6]`. Genuine V3→V4 test still asserts 4 (historical).
+  widened to `[-1, 6]`. Historical migration tests now assert final schema V6.

@@ -113,7 +113,7 @@ CREATE TABLE businesses (
       const db = openDatabase(path);
       try {
         const version = db.prepare('PRAGMA user_version').get();
-        expect(version?.user_version).toBe(5);
+        expect(version?.user_version).toBe(6);
         expect(db.prepare('PRAGMA journal_mode').get()?.journal_mode).toBe('wal');
 
         const tables = db.prepare(
@@ -155,7 +155,7 @@ CREATE TABLE businesses (
       legacy.close();
       const db = openDatabase(path);
       try {
-        expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(5);
+        expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(6);
         expect(db.prepare('SELECT id, email FROM users').get()).toMatchObject({ id: 'synthetic-user', email: 'migration@example.test' });
         expect(db.prepare('SELECT token_hash, user_id FROM sessions').get()).toMatchObject({ token_hash: 'synthetic-session-hash', user_id: 'synthetic-user' });
         expect(db.prepare('SELECT event FROM audit_logs').get()?.event).toBe('synthetic_event');
@@ -232,7 +232,7 @@ CREATE TABLE businesses (
       db.close();
       const migrated = openDatabase(path);
       try {
-        expect(migrated.prepare('PRAGMA user_version').get()?.user_version).toBe(5);
+        expect(migrated.prepare('PRAGMA user_version').get()?.user_version).toBe(6);
         expect(migrated.prepare('SELECT name FROM businesses WHERE id = ?').get('legacy-business')?.name).toBe('Synthetic Legacy');
         expect(migrated.prepare('SELECT name FROM customers WHERE id = ?').get('legacy-customer')?.name).toBe('Legacy Customer');
         expect(migrated.prepare('PRAGMA integrity_check').get()?.integrity_check).toBe('ok');
@@ -413,7 +413,7 @@ CREATE TABLE businesses (
             child.stderr.on('data', chunk => { errorOutput += chunk.toString(); });
             child.once('error', reject);
             child.once('close', code => {
-              if (code !== 0 || output.trim() !== '5') {
+              if (code !== 0 || output.trim() !== '6') {
                 reject(new Error(`Concurrent migration failed: code=${code}, output=${output}, stderr=${errorOutput}`));
                 return;
               }
@@ -450,7 +450,7 @@ CREATE TABLE businesses (
       }
     });
 
-    for (const version of [-1, 6]) {
+    for (const version of [-1, 7]) {
       withTemporaryDatabase(path => {
         const db = new DatabaseSync(path);
         db.exec(`PRAGMA user_version = ${version}`);
@@ -1140,7 +1140,7 @@ CREATE TABLE businesses (
 
       const db = openDatabase(path);
       try {
-        expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(5);
+        expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(6);
         expect(db.prepare("SELECT name FROM customers WHERE id = 'c1'").get()?.name).toBe('Cust');
         expect(db.prepare("SELECT title FROM leads WHERE id = 'l1'").get()?.title).toBe('Lead');
         expect(db.prepare("SELECT title FROM deals WHERE id = 'd1'").get()?.title).toBe('Deal');
@@ -1720,7 +1720,7 @@ CREATE TABLE businesses (
 
       const db = openDatabase(path);
       try {
-        expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(5);
+        expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(6);
         expect(db.prepare("SELECT name FROM customers WHERE id = 'c1'").get()?.name).toBe('Cust');
         expect(db.prepare("SELECT stock_quantity FROM products WHERE id = 'prod'").get()?.stock_quantity).toBe(5);
         expect(db.prepare("SELECT ledger_seq FROM inventory_movements WHERE id = 'm1'").get()?.ledger_seq).toBe(1);
@@ -1756,6 +1756,10 @@ CREATE TABLE businesses (
             // OUT: MAX -> 0
             insert.run('m' + seq, seq, 'out', -MAX, MAX, 0, now);
           }
+
+          expect(db.prepare(
+            "SELECT stock_quantity FROM products WHERE id = 'prod'"
+          ).get()?.stock_quantity).toBe(i % 2 === 0 ? MAX : 0);
         }
         db.exec('COMMIT');
       } catch (e) { db.exec('ROLLBACK'); throw e; }
@@ -1839,7 +1843,7 @@ CREATE TABLE businesses (
     }
   });
 
-  it('preserves v5 triggers and ledger across reopen', () => {
+  it('preserves v6 triggers and ledger across reopen', () => {
     const directory = mkdtempSync(join(tmpdir(), 'sales-crm-reopen-'));
     const path = join(directory, 'reopen.sqlite');
     try {
@@ -1857,7 +1861,7 @@ CREATE TABLE businesses (
 
       db = openDatabase(path);
       try {
-        expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(5);
+        expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(6);
         expect(db.prepare("SELECT stock_quantity FROM products WHERE id = 'prod'").get()?.stock_quantity).toBe(5);
         expect(db.prepare("SELECT ledger_seq FROM inventory_movements WHERE id = 'm1'").get()?.ledger_seq).toBe(1);
         // Triggers still active after reopen.
@@ -1911,6 +1915,380 @@ CREATE TABLE businesses (
 
       expect(db.prepare("SELECT stock_quantity FROM products WHERE id = 'prod'").get()?.stock_quantity).toBe(5);
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
+
+  it('preserves exact signed 64-bit legacy movement rowids', () => {
+    withTemporaryDatabase(path => {
+      const setup = new DatabaseSync(path);
+      const now = '2026-01-01T00:00:00.000Z';
+
+      const ids = [
+        -9223372036854775808n,
+        9007199254740992n,
+        9007199254740993n,
+        9223372036854775807n
+      ];
+
+      try {
+        setup.exec('PRAGMA foreign_keys = ON');
+        setup.exec(readFileSync('tests/fixtures/schema-v4.sql', 'utf8'));
+
+        setup.prepare(
+          "INSERT INTO businesses (id, name, created_at) VALUES ('biz', 'B', ?)"
+        ).run(now);
+
+        setup.prepare(
+          "INSERT INTO users (id, email, password_hash, salt, role, created_at) VALUES ('u1', 'u@example.test', 'h', 's', 'admin', ?)"
+        ).run(now);
+
+        setup.prepare(`
+          INSERT INTO products
+          (id, business_id, sku, name, currency,
+           stock_quantity, created_at, updated_at)
+          VALUES ('prod', 'biz', 'SKU', 'P', 'USD', 4, ?, ?)
+        `).run(now, now);
+
+        const insert = setup.prepare(`
+          INSERT INTO inventory_movements
+          (rowid, id, business_id, product_id,
+           movement_type, quantity_delta,
+           quantity_before, quantity_after,
+           reason, created_by, created_at)
+          VALUES (?, ?, 'biz', 'prod', 'in', 1,
+                  ?, ?, 'legacy', 'u1', ?)
+        `);
+
+        ids.forEach((id, i) => {
+          insert.run(id, 'm' + i, i, i + 1, now);
+        });
+      } finally {
+        setup.close();
+      }
+
+      const db = openDatabase(path);
+
+      try {
+        const stmt = db.prepare(`
+          SELECT rowid AS rid, ledger_seq,
+                 quantity_before, quantity_after
+          FROM inventory_movements
+          ORDER BY ledger_seq
+        `);
+
+        stmt.setReadBigInts(true);
+        const rows = stmt.all();
+
+        expect(rows.map(r => r.rid)).toEqual(ids);
+        expect(rows.map(r => r.ledger_seq)).toEqual([1n, 2n, 3n, 4n]);
+        expect(rows.map(r => r.quantity_before)).toEqual([0n, 1n, 2n, 3n]);
+        expect(rows.map(r => r.quantity_after)).toEqual([1n, 2n, 3n, 4n]);
+
+        expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(6);
+        expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+        expect(db.prepare('PRAGMA integrity_check').get()?.integrity_check).toBe('ok');
+      } finally {
+        db.close();
+      }
+    });
+  });
+
+  it('rejects NULL initial stock under every conflict policy', () => {
+    const db = openDatabase(':memory:');
+
+    try {
+      const now = '2026-01-01T00:00:00.000Z';
+
+      db.prepare(
+        "INSERT INTO businesses (id, name, created_at) VALUES ('biz', 'B', ?)"
+      ).run(now);
+
+      for (const policy of ['', 'OR IGNORE', 'OR REPLACE',
+                            'OR ABORT', 'OR FAIL', 'OR ROLLBACK']) {
+        expect(() => db.prepare(`
+          INSERT ${policy} INTO products
+          (id, business_id, sku, name, currency,
+           stock_quantity, created_at, updated_at)
+          VALUES ('prod', 'biz', 'SKU', 'P', 'USD', NULL, ?, ?)
+        `).run(now, now)).toThrow(/New products must start/);
+      }
+
+      expect(db.prepare(
+        'SELECT COUNT(*) AS n FROM products'
+      ).get()?.n).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('rejects NULL stock updates without losing existing inventory', () => {
+    const db = openDatabase(':memory:');
+
+    try {
+      const now = '2026-01-01T00:00:00.000Z';
+
+      db.prepare(
+        "INSERT INTO businesses (id, name, created_at) VALUES ('biz', 'B', ?)"
+      ).run(now);
+
+      db.prepare(
+        "INSERT INTO users (id, email, password_hash, salt, role, created_at) VALUES ('u1', 'u@example.test', 'h', 's', 'admin', ?)"
+      ).run(now);
+
+      db.prepare(`
+        INSERT INTO products
+        (id, business_id, sku, name, currency,
+         created_at, updated_at)
+        VALUES ('prod', 'biz', 'SKU', 'P', 'USD', ?, ?)
+      `).run(now, now);
+
+      db.prepare(`
+        INSERT INTO inventory_movements
+        (id, business_id, product_id, ledger_seq,
+         movement_type, quantity_delta, quantity_before,
+         quantity_after, reason, created_by, created_at)
+        VALUES ('m1', 'biz', 'prod', 1,
+                'in', 5, 0, 5, 'test', 'u1', ?)
+      `).run(now);
+
+      for (const policy of ['', 'OR IGNORE', 'OR REPLACE',
+                            'OR ABORT', 'OR FAIL', 'OR ROLLBACK']) {
+        expect(() => db.exec(`
+          UPDATE ${policy} products
+          SET stock_quantity = NULL
+          WHERE id = 'prod'
+        `)).toThrow(/Direct stock changes are prohibited/);
+
+        expect(db.prepare(
+          "SELECT stock_quantity FROM products WHERE id = 'prod'"
+        ).get()?.stock_quantity).toBe(5);
+      }
+
+      expect(db.prepare(
+        'SELECT COUNT(*) AS n FROM inventory_movements'
+      ).get()?.n).toBe(1);
+
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
+
+  function seedHistoricalV5(path: string) {
+    const db = new DatabaseSync(path);
+    const now = '2026-01-01T00:00:00.000Z';
+
+    try {
+      db.exec('PRAGMA foreign_keys = ON');
+      db.exec('PRAGMA recursive_triggers = ON');
+      db.exec(readFileSync('tests/fixtures/schema-v5.sql', 'utf8'));
+
+      db.prepare(
+        "INSERT INTO businesses (id, name, created_at) VALUES ('biz', 'B', ?)"
+      ).run(now);
+
+      db.prepare(
+        "INSERT INTO users (id, email, password_hash, salt, role, created_at) VALUES ('u1', 'u@example.test', 'h', 's', 'admin', ?)"
+      ).run(now);
+
+      db.prepare(`
+        INSERT INTO products
+        (id, business_id, sku, name, currency,
+         created_at, updated_at)
+        VALUES ('prod', 'biz', 'SKU', 'P', 'USD', ?, ?)
+      `).run(now, now);
+
+      db.prepare(`
+        INSERT INTO inventory_movements
+        (id, business_id, product_id, ledger_seq,
+         movement_type, quantity_delta, quantity_before,
+         quantity_after, reason, created_by, created_at)
+        VALUES ('m1', 'biz', 'prod', 1,
+                'in', 5, 0, 5, 'legacy', 'u1', ?)
+      `).run(now);
+
+      expect(db.prepare(
+        'PRAGMA user_version'
+      ).get()?.user_version).toBe(5);
+
+    } finally {
+      db.close();
+    }
+  }
+
+  it('upgrades genuine V5 inventory to V6 without losing records', () => {
+    withTemporaryDatabase(path => {
+      seedHistoricalV5(path);
+
+      const before = new DatabaseSync(path);
+      const snapshot = {
+        products: before.prepare('SELECT * FROM products').all(),
+        movements: before.prepare('SELECT rowid, * FROM inventory_movements').all(),
+        businesses: before.prepare('SELECT * FROM businesses').all(),
+        users: before.prepare('SELECT * FROM users').all()
+      };
+      before.close();
+
+      const db = openDatabase(path);
+
+      try {
+        expect(db.prepare(
+          'PRAGMA user_version'
+        ).get()?.user_version).toBe(6);
+
+        expect(db.prepare('SELECT * FROM products').all()).toEqual(snapshot.products);
+        expect(db.prepare('SELECT rowid, * FROM inventory_movements').all()).toEqual(snapshot.movements);
+        expect(db.prepare('SELECT * FROM businesses').all()).toEqual(snapshot.businesses);
+        expect(db.prepare('SELECT * FROM users').all()).toEqual(snapshot.users);
+
+        expect(() => db.exec(`
+          UPDATE OR REPLACE products
+          SET stock_quantity = NULL
+          WHERE id = 'prod'
+        `)).toThrow(/Direct stock changes are prohibited/);
+
+        expect(db.prepare(
+          "SELECT stock_quantity FROM products WHERE id = 'prod'"
+        ).get()?.stock_quantity).toBe(5);
+
+        expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+        expect(db.prepare('PRAGMA integrity_check').get()?.integrity_check).toBe('ok');
+      } finally {
+        db.close();
+      }
+    });
+  });
+
+  it('rolls back V6 migration when historical stock is inconsistent', () => {
+    withTemporaryDatabase(path => {
+      seedHistoricalV5(path);
+
+      const setup = new DatabaseSync(path);
+
+      try {
+        // Reproduce the historical NULL conflict-policy bypass.
+        setup.exec(`
+          UPDATE OR REPLACE products
+          SET stock_quantity = NULL
+          WHERE id = 'prod'
+        `);
+
+        expect(setup.prepare(
+          "SELECT stock_quantity FROM products WHERE id = 'prod'"
+        ).get()?.stock_quantity).toBe(0);
+      } finally {
+        setup.close();
+      }
+
+      expect(() => openDatabase(path)).toThrow(
+        /V6 migration: inconsistent product stock/
+      );
+
+      const check = new DatabaseSync(path);
+
+      try {
+        expect(check.prepare(
+          'PRAGMA user_version'
+        ).get()?.user_version).toBe(5);
+
+        expect(check.prepare(
+          "SELECT stock_quantity FROM products WHERE id = 'prod'"
+        ).get()?.stock_quantity).toBe(0);
+
+        expect(check.prepare(
+          "SELECT quantity_after FROM inventory_movements WHERE id = 'm1'"
+        ).get()?.quantity_after).toBe(5);
+
+        const trigger = check.prepare(`
+          SELECT sql FROM sqlite_schema
+          WHERE name = 'products_initial_stock_zero'
+        `).get();
+
+        expect(trigger?.sql).toContain('NEW.stock_quantity <> 0');
+      } finally {
+        check.close();
+      }
+    });
+  });
+
+
+  it('rejects explicit rowid replacement across inventory tables', () => {
+    const db = openDatabase(':memory:');
+
+    try {
+      db.exec(`
+        INSERT INTO businesses (id, name, created_at)
+        VALUES ('biz', 'Business', '2026-01-01');
+
+        INSERT INTO users
+          (id, email, password_hash, salt, role, created_at)
+        VALUES ('u1', 'u@example.test', 'h', 's', 'admin', '2026-01-01');
+
+        INSERT INTO product_categories
+          (rowid, id, business_id, name, created_at, updated_at)
+        VALUES (100, 'cat', 'biz', 'Category', '2026-01-01', '2026-01-01');
+
+        INSERT INTO products
+          (rowid, id, business_id, sku, name, currency, created_at, updated_at)
+        VALUES (200, 'prod', 'biz', 'SKU', 'Product', 'USD', '2026-01-01', '2026-01-01');
+
+        INSERT INTO inventory_movements
+          (rowid, id, business_id, product_id, ledger_seq,
+           movement_type, quantity_delta, quantity_before,
+           quantity_after, reason, created_by, created_at)
+        VALUES (300, 'm1', 'biz', 'prod', 1,
+                'in', 5, 0, 5, 'test', 'u1', '2026-01-01');
+      `);
+
+      const tables = [
+        'products',
+        'product_categories',
+        'inventory_movements'
+      ];
+
+      const snapshots = tables.map(table =>
+        db.prepare(`SELECT rowid, * FROM ${table}`).all()
+      );
+
+      for (const recursive of ['ON', 'OFF']) {
+        db.exec(`PRAGMA recursive_triggers = ${recursive}`);
+
+        for (const policy of ['OR REPLACE', 'OR IGNORE']) {
+          expect(() => db.exec(`
+            INSERT ${policy} INTO product_categories
+              (rowid, id, business_id, name, created_at, updated_at)
+            VALUES (100, 'cat-new', 'biz', 'Other', '2026-01-01', '2026-01-01')
+          `)).toThrow(/Existing rowid cannot be replaced/);
+
+          expect(() => db.exec(`
+            INSERT ${policy} INTO products
+              (rowid, id, business_id, sku, name, currency, created_at, updated_at)
+            VALUES (200, 'prod-new', 'biz', 'OTHER', 'Other', 'USD', '2026-01-01', '2026-01-01')
+          `)).toThrow(/Existing rowid cannot be replaced/);
+
+          expect(() => db.exec(`
+            INSERT ${policy} INTO inventory_movements
+              (rowid, id, business_id, product_id, ledger_seq,
+               movement_type, quantity_delta, quantity_before,
+               quantity_after, reason, created_by, created_at)
+            VALUES (300, 'm2', 'biz', 'prod', 2,
+                    'in', 1, 5, 6, 'test', 'u1', '2026-01-01')
+          `)).toThrow(/Existing rowid cannot be replaced/);
+        }
+      }
+
+      tables.forEach((table, index) => {
+        expect(
+          db.prepare(`SELECT rowid, * FROM ${table}`).all()
+        ).toEqual(snapshots[index]);
+      });
+
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+      expect(db.prepare('PRAGMA integrity_check').get()?.integrity_check).toBe('ok');
     } finally {
       db.close();
     }

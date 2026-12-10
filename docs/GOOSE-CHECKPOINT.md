@@ -399,3 +399,27 @@ Modified files:
 - No SKIP lines emitted
 - Schema: v5
 - No commit, no tag, no deploy performed.
+
+
+## Batch 04A-3 — Final database checkpoint
+
+Date: 2026-12-10
+Status: IMPLEMENTATION AND VALIDATION COMPLETE.
+
+- Schema V6.
+- Previous commits: b955b6b (04A-1), 6cef494 (04A-2).
+- Database tests: 31/31 PASS.
+- Automated tests: 171/171 PASS.
+- Browser E2E: 82/82 PASS.
+- Combined: 253/253 PASS.
+- Typecheck, lint, build and diff check: PASS.
+- Temporary test database removed.
+- No new dependencies or production database migration.
+- Strict Free Mode: USD 0.00.
+- Known historical rowid -1 limitation documented in
+  docs/BATCH-04A-RESULT.md.
+
+### Exact next action
+
+Begin Batch 04B: Products and Categories Management.
+This supersedes all earlier next-action instructions.

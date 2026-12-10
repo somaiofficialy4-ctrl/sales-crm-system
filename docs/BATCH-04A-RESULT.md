@@ -1,6 +1,10 @@
-# Batch 04A-1 — Schema Migration V3 -> V4 (tables and constraints)
+# Batch 04A — Products and Inventory Database Results
 
-Status: implementation + validation in local tree; no commit, no tag, no deploy.
+Status: 04A COMPLETE.
+04A-1 committed as b955b6b; 04A-2 committed as 6cef494.
+No deployment or production database migration performed.
+
+## Historical 04A-1 implementation
 Baseline: HEAD 8aaaaf2, schema v3, 152 automated + 82 browser tests.
 
 ## Implemented
@@ -114,7 +118,7 @@ desynchronize them. No application code currently does so.
    `openDatabase` throws, verifies `user_version` stays 3, v4 tables absent,
    conflicting table preserved.
 
-## Security
+## Historical 04A-1 security scope
 
 - Business-scoped via FKs to `businesses(id)`.
 - Money in safe-integer minor units with explicit bounds.
@@ -123,3 +127,66 @@ desynchronize them. No application code currently does so.
 - No archive column on `inventory_movements`.
 - No trigger enforcement yet; 04A-2 will add it. The documentation above
   does not claim that inventory security is complete.
+
+
+## 04A-3 — Final database hardening (Schema V6)
+
+Date: 2026-12-10
+Status: implementation and validation complete.
+
+### Implemented
+
+- Transactional V5 to V6 migration with version recheck under
+  BEGIN IMMEDIATE.
+- Integrity, foreign-key, ledger sequence, movement chain and
+  final stock consistency checks.
+- Migration aborts and rolls back on inconsistent historical data.
+- Exact signed 64-bit rowid preservation during V4 to V5 migration.
+- BigInt reads prevent JavaScript integer precision loss.
+- NULL-safe initial stock and stock-update triggers.
+- Genuine historical V5 fixture generated from commit 6cef494:
+  tests/fixtures/schema-v5.sql (104 schema objects).
+- Regression tests for NULL conflict-policy bypasses, historical
+  migration preservation and rollback, and explicit rowid replacement.
+- Rowid replacement tests cover recursive triggers ON and OFF.
+- All 2,200 intermediate stock balances verified.
+- Supported schema versions: 0 through 6.
+
+### Final validation
+
+| Check | Result |
+|---|---|
+| Database tests | 31/31 PASS |
+| Full automated tests | 171/171 PASS |
+| Automated test files | 14/14 PASS |
+| Existing browser E2E | 82/82 PASS |
+| Combined tests | 253/253 PASS |
+| Typecheck | PASS |
+| Lint | PASS |
+| Production build | PASS (562 ms) |
+| Startup verification | PASS (1146 ms) |
+| Git diff check | PASS |
+| Temporary test database cleanup | PASS |
+
+### Limitations and next-phase requirements
+
+- No production database migration was performed.
+- No product/category/inventory API or frontend implemented yet.
+- Existing browser tests validate previously implemented modules.
+  New inventory-specific browser coverage belongs to 04B–04D.
+- SQLite may expose NEW.rowid = -1 before automatic rowid allocation.
+  A historical row with rowid -1 may therefore block an implicit insert.
+  Preserve historical rowids and retain replacement guards. Evaluate
+  explicit collision-safe rowid allocation inside a write transaction
+  when implementing 04B and 04C.
+- Server must allocate ledger_seq transactionally in 04C.
+  Never trust a client-supplied ledger sequence or stock balance.
+- Database triggers do not protect against arbitrary privileged
+  writers that remove triggers or disable database constraints.
+- No new dependencies, external services, or paid APIs.
+- Strict Free Mode: USD 0.00.
+
+### Next action
+
+Begin 04B:
+Products and Categories Management.
