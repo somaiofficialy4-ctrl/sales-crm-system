@@ -161,14 +161,16 @@ describe('Inventory movement API', () => {
     const id = await product();
 
     const increase = await move(id, 'adjustment', 12, {
-      expected_stock: 0
+      expected_stock: 0,
+      expected_stock_version: 0
     });
 
     expect(increase.status).toBe(201);
     expect(increase.body.quantity_delta).toBe(12);
 
     const decrease = await move(id, 'adjustment', 3, {
-      expected_stock: 12
+      expected_stock: 12,
+      expected_stock_version: 1
     });
 
     expect(decrease.status).toBe(201);
@@ -183,15 +185,48 @@ describe('Inventory movement API', () => {
     expect((await move(id, 'in', 5)).status).toBe(201);
 
     expect((await move(id, 'adjustment', 8, {
-      expected_stock: 0
+      expected_stock: 0,
+      expected_stock_version: 0
     })).status).toBe(409);
 
     expect((await move(id, 'adjustment', 5, {
-      expected_stock: 5
+      expected_stock: 5,
+      expected_stock_version: 1
     })).status).toBe(409);
 
     expect(stock(id)).toBe(5);
     expect(count()).toBe(1);
+  });
+
+  it('requires an adjustment snapshot to match the latest stock version', async () => {
+    const { agent, product, move } = await login();
+    const id = await product();
+    const snapshot = await agent.get(`/api/products/${id}`);
+    expect(snapshot.status).toBe(200);
+    expect(snapshot.body).toMatchObject({ stock_quantity: 0, stock_version: 0 });
+
+    expect((await move(id, 'in', 5)).status).toBe(201);
+    expect((await move(id, 'out', 5)).status).toBe(201);
+
+    const page = await agent.get('/api/products');
+    expect(page.body.products[0]).toMatchObject({
+      id, stock_quantity: 0, stock_version: 2
+    });
+    expect((await move(id, 'adjustment', 3, {
+      expected_stock: 0
+    })).status).toBe(400);
+    expect((await move(id, 'adjustment', 3, {
+      expected_stock: 0,
+      expected_stock_version: snapshot.body.stock_version
+    })).status).toBe(409);
+    expect(stock(id)).toBe(0);
+    expect(count()).toBe(2);
+
+    expect((await move(id, 'adjustment', 3, {
+      expected_stock: 0,
+      expected_stock_version: page.body.products[0].stock_version
+    })).status).toBe(201);
+    expect(stock(id)).toBe(3);
   });
 
   it('rejects insufficient stock without writing a movement', async () => {
@@ -419,7 +454,8 @@ describe('Inventory movement API', () => {
     expect((await move(id, 'in', 1)).status).toBe(403);
     expect((await move(id, 'out', 1)).status).toBe(403);
     expect((await move(id, 'adjustment', 2, {
-      expected_stock: 10
+      expected_stock: 10,
+      expected_stock_version: 1
     })).status).toBe(403);
 
     expect(stock(id)).toBe(10);

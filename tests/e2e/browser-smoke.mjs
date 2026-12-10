@@ -2348,6 +2348,32 @@ try {
 
     pass('Inventory failed mutation prevents automatic resubmission');
 
+    await record.click();
+    await form.waitFor();
+    await form.getByLabel('Quantity', { exact: true }).fill('1');
+    await form.getByLabel('Reason', { exact: true }).fill('Synthetic session change');
+
+    const rotated = await page.request.post(base + '/api/auth/login', {
+      headers: { Origin: base },
+      data: { email, password }
+    });
+    assert.equal(rotated.status(), 200);
+
+    const refused = page.waitForResponse(response =>
+      response.url().endsWith('/api/inventory/movements') &&
+      response.request().method() === 'POST'
+    );
+    await form.getByRole('button', { name: 'Save Movement', exact: true }).click();
+    assert.equal((await refused).status(), 403);
+    await form.getByText('Session expired or permission denied. Sign in again.', {
+      exact: true
+    }).waitFor();
+    await verifyStock(5);
+    await page.reload();
+    await form.waitFor({ state: 'hidden' });
+
+    pass('Inventory submission stays bound to the session that opened the form');
+
     // Inventory permissions using existing synthetic role accounts.
     for (const role of ['sales', 'manager']) {
       const inventoryRoleContext = await browser.newContext({
@@ -2552,9 +2578,9 @@ try {
 
   pass('No uncaught browser JavaScript errors');
 
-  assert.equal(passed, 119);
+  assert.equal(passed, 120);
 
-  console.log(`BROWSER E2E: ${passed}/119 PASS`);
+  console.log(`BROWSER E2E: ${passed}/120 PASS`);
 
   await context.close();
 

@@ -8,6 +8,7 @@ type Product = {
   sku: string;
   unit: string;
   stock_quantity: number;
+  stock_version: number;
   low_stock_threshold: number;
 };
 
@@ -199,6 +200,7 @@ export default function Inventory({ user }: { user: AuthUser }) {
         <StockMovementForm
           key={selectedProduct.id}
           product={selectedProduct}
+          csrfToken={user.csrfToken}
           onClose={closeMovement}
           onSaved={movementSaved}
         />

@@ -2111,6 +2111,11 @@ export function createApp(db: DatabaseSync) {
       ${role === 'sales' ? '' : 'p.cost_minor,'}
       p.currency, p.stock_quantity, p.low_stock_threshold,
       p.archived, p.created_at, p.updated_at,
+      COALESCE((
+        SELECT m.ledger_seq FROM inventory_movements m
+        WHERE m.business_id = p.business_id AND m.product_id = p.id
+        ORDER BY m.ledger_seq DESC LIMIT 1
+      ), 0) AS stock_version,
       c.name AS category_name,
       c.archived AS category_archived
     `;
@@ -2497,6 +2502,7 @@ export function createApp(db: DatabaseSync) {
       movement_type: z.literal('adjustment'),
       quantity: movementQuantitySchema,
       expected_stock: movementQuantitySchema,
+      expected_stock_version: movementQuantitySchema,
       reason: movementReasonSchema
     }).strict()
   ]);
@@ -2683,8 +2689,25 @@ export function createApp(db: DatabaseSync) {
       const quantity = BigInt(values.quantity);
       const maximum = BigInt(Number.MAX_SAFE_INTEGER);
 
+      const previous = db.prepare(`
+        SELECT ledger_seq, quantity_after
+        FROM inventory_movements
+        WHERE business_id = ? AND product_id = ?
+        ORDER BY ledger_seq DESC
+        LIMIT 1
+      `).get(businessId, values.product_id);
+
+      const previousSequence = BigInt(
+        Number(previous?.ledger_seq ?? 0)
+      );
+
+      if (BigInt(Number(previous?.quantity_after ?? 0)) !== before) {
+        throw new Error('Inventory ledger balance mismatch');
+      }
+
       if (values.movement_type === 'adjustment' &&
-          BigInt(values.expected_stock) !== before) {
+          (BigInt(values.expected_stock) !== before ||
+           BigInt(values.expected_stock_version) !== previousSequence)) {
         db.exec('ROLLBACK');
         res.status(409).json({
           error: 'Stock has changed. Refresh and try again.'
@@ -2710,22 +2733,6 @@ export function createApp(db: DatabaseSync) {
               : 'Stock quantity exceeds safe limit'
         });
         return;
-      }
-
-      const previous = db.prepare(`
-        SELECT ledger_seq, quantity_after
-        FROM inventory_movements
-        WHERE business_id = ? AND product_id = ?
-        ORDER BY ledger_seq DESC
-        LIMIT 1
-      `).get(businessId, values.product_id);
-
-      const previousSequence = BigInt(
-        Number(previous?.ledger_seq ?? 0)
-      );
-
-      if (BigInt(Number(previous?.quantity_after ?? 0)) !== before) {
-        throw new Error('Inventory ledger balance mismatch');
       }
 
       if (previousSequence >= maximum) {
@@ -2800,6 +2807,12 @@ export function createApp(db: DatabaseSync) {
   ) => {
     if (res.headersSent) {
       next(error);
+      return;
+    }
+
+    if (typeof error === 'object' && error !== null && 'type' in error &&
+        error.type === 'entity.too.large') {
+      res.status(413).json({ error: 'Request body too large' });
       return;
     }
 

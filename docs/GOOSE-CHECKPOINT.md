@@ -2,6 +2,10 @@
 
 ## Current status
 
+Batch 04D is complete at baseline `7950bb3` with uncommitted audit fixes and documentation. See the final entry below.
+
+## Historical status — Batch 03B.1
+
 Batch 03B.1 implementation and validation complete; ready for manual review. No commit or deployment performed.
 
 ## Completed work
@@ -461,3 +465,16 @@ This supersedes all earlier next-action instructions.
 - Database schema remains V6.
 - Strict Free Mode: USD 0.00.
 - Next: Batch 04D final security audit.
+
+## Batch 04D final checkpoint — 2026-12-10
+
+- Status: COMPLETE. See [Batch 04D results](BATCH-04D-RESULT.md) for findings, locations, evidence and limitations.
+- Added ledger-version validation for adjustments, session-bound movement form submissions, and HTTP 413 handling.
+- Added two integration regressions and one browser regression.
+- Automated tests: 230/230 PASS across 18 files.
+- Browser checks: 120/120 PASS, including desktop and mobile overflow checks and uncaught browser error detection.
+- Combined checks: 350/350 PASS. No skipped checks reported.
+- Typecheck, lint, build and diff check passed.
+- Temporary test databases removed. Schema V6. No production database changes.
+- Strict Free Mode: USD 0.00. No new dependencies.
+- Next action: review the uncommitted Batch 04D changes. No commit, push, deployment or Batch 05 work.

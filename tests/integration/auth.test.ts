@@ -122,6 +122,17 @@ describe('Authentication security', () => {
     expect(row?.total).toBe(1);
   });
 
+  it('returns a sanitized 413 for an oversized JSON body', async () => {
+    const response = await request(app)
+      .post('/api/auth/setup')
+      .set('Origin', origin)
+      .send({ ...credentials, password: 'x'.repeat(17 * 1024) });
+
+    expect(response.status).toBe(413);
+    expect(response.body).toEqual({ error: 'Request body too large' });
+    expect(db.prepare('SELECT COUNT(*) AS total FROM users').get()?.total).toBe(0);
+  });
+
   it('rejects weak passwords', async () => {
     const response = await request(app)
       .post('/api/auth/setup')

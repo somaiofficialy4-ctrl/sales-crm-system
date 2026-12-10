@@ -7,12 +7,14 @@ type Product = {
   sku: string;
   unit: string;
   stock_quantity: number;
+  stock_version: number;
 };
 
 type MovementType = 'in' | 'out' | 'adjustment';
 
 type Props = {
   product: Product;
+  csrfToken: string;
   onClose: () => void;
   onSaved: () => void;
 };
@@ -22,6 +24,7 @@ const inputClass =
 
 export default function StockMovementForm({
   product,
+  csrfToken,
   onClose,
   onSaved
 }: Props) {
@@ -69,47 +72,33 @@ export default function StockMovementForm({
     setSaving(true);
     setError('');
 
-    let dispatched = false;
-
     try {
-      const auth = await fetch('/api/auth/me', {
-        credentials: 'same-origin',
-        cache: 'no-store'
-      });
-
-      if (!auth.ok) {
-        throw new Error('Session unavailable. Please sign in again.');
-      }
-
-      const identity = await auth.json() as {
-        csrfToken?: string;
-      };
-
-      if (!identity.csrfToken) {
-        throw new Error('Missing security token.');
-      }
-
       const payload = {
         product_id: product.id,
         movement_type: type,
         quantity: Number(quantity),
         reason: reason.trim(),
         ...(type === 'adjustment'
-          ? { expected_stock: product.stock_quantity }
+          ? {
+            expected_stock: product.stock_quantity,
+            expected_stock_version: product.stock_version
+          }
           : {})
       };
-
-      dispatched = true;
 
       const response = await fetch('/api/inventory/movements', {
         method: 'POST',
         credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
-          'X-CSRF-Token': identity.csrfToken
+          'X-CSRF-Token': csrfToken
         },
         body: JSON.stringify(payload)
       });
+
+      if (response.status === 401 || response.status === 403) {
+        throw new Error('Session expired or permission denied. Sign in again.');
+      }
 
       if (!response.ok) {
         const body = await response.json().catch(() => ({})) as {
@@ -125,7 +114,7 @@ export default function StockMovementForm({
 
       onSaved();
     } catch (cause) {
-      if (dispatched && cause instanceof TypeError) {
+      if (cause instanceof TypeError) {
         setUncertain(true);
         setError(
           'Connection interrupted. Refresh stock and check movement history before retrying.'

@@ -216,7 +216,7 @@ Support light and dark themes.
 - Schema V6 remains unchanged.
 - Inventory movement APIs, ledger sequence allocation, inventory
   frontend and dashboard alerts are pending Batch 04C.
-- Full Phase 4 security audit remains pending Batch 04D.
+- See [Batch 04D results](BATCH-04D-RESULT.md) for the final Phase 4 security audit.
 - See docs/BATCH-04B-RESULT.md.
 
 ## Inventory management — Batch 04C
@@ -224,8 +224,11 @@ Support light and dark themes.
 Inventory uses an authenticated, business-scoped movement ledger.
 Administrators and managers record stock movements; sales users
 have read-only access. Stock changes and audit events are atomic.
-Adjustments require the expected stock balance to reject stale
-updates. Inventory history is immutable. Dashboard alerts show
+Adjustments require the expected balance and ledger sequence from the
+same product snapshot. The write transaction rejects a stale snapshot
+even if later movements restored the balance. Product reads expose the
+sequence as `stock_version` (zero for an empty ledger). Inventory history
+is immutable. Dashboard alerts show
 active, low-stock and out-of-stock product counts.
 
 The frontend provides stock overview, movement history, search,
