@@ -10,6 +10,7 @@ import Deals from './pages/Deals';
 import Activities from './pages/Activities';
 import Products from './pages/Products';
 import ProductCategories from './pages/ProductCategories';
+import Inventory from './pages/Inventory';
 import Login from './pages/Login';
 import Setup from './pages/Setup';
 
@@ -25,7 +26,6 @@ const modules = [
   'Customers',
   'Contacts',
   'Deals',
-  'Inventory',
   'Sales',
   'Invoices',
   'Payments',
@@ -208,6 +208,13 @@ export default function App() {
             Categories
           </NavLink>
 
+          <NavLink
+            to="/inventory"
+            className={({ isActive }) => `block rounded-lg px-4 py-3 ${isActive ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}
+          >
+            Inventory
+          </NavLink>
+
           <div className="grid grid-cols-2 md:grid-cols-1 gap-1">
             {modules.map(module => (
               <div
@@ -261,6 +268,7 @@ export default function App() {
             <Route path="/deals" element={<Deals user={user} />} />
             <Route path="/activities" element={<Activities user={user} />} />
             <Route path="/products" element={<Products user={user} />} />
+            <Route path="/inventory" element={<Inventory user={user} />} />
             <Route path="/product-categories" element={<ProductCategories user={user} />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>

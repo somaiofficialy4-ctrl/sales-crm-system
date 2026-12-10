@@ -1,5 +1,7 @@
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 
+import { Link } from 'react-router-dom';
+
 const DashboardCharts = lazy(() => import('./DashboardCharts'));
 
 type NamedCount = Record<string, number>;
@@ -23,7 +25,22 @@ type ActivityRow = {
   deal_id: string | null;
   assigned_user_id: string | null;
 };
+type InventoryAlert = {
+  id: string;
+  name: string;
+  sku: string;
+  unit: string;
+  stock_quantity: number;
+  low_stock_threshold: number;
+};
+
 type DashboardData = {
+  inventory: {
+    activeProducts: number;
+    lowStock: number;
+    outOfStock: number;
+    lowStockProducts: InventoryAlert[];
+  };
   customers: { active: number; activeContacts: number };
   leads: { total: number; byStatus: NamedCount };
   deals: { total: number; byStatus: NamedCount };
@@ -172,6 +189,96 @@ export default function Dashboard() {
           <p className="mt-1 text-xs text-slate-500" data-total-activities={data.activities.total}>{data.activities.total} total activities</p>
         </article>
       </div>
+
+      <section className={cardClass} aria-label="Inventory alerts">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h3 className="text-lg font-semibold">Inventory Overview</h3>
+          <Link
+            to="/inventory"
+            className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white"
+          >
+            View Inventory
+          </Link>
+        </div>
+
+        <div className="mt-4 grid gap-3 sm:grid-cols-3">
+          <article
+            data-kpi="active-products"
+            className="rounded-lg border border-slate-200 p-4 dark:border-slate-700"
+          >
+            <h4 className="text-sm text-slate-500">Active products</h4>
+            <p className="mt-2 text-2xl font-bold tabular-nums break-all"
+              data-value={data.inventory.activeProducts}>
+              {data.inventory.activeProducts.toLocaleString()}
+            </p>
+          </article>
+
+          <article
+            data-kpi="low-stock-products"
+            className="rounded-lg border border-slate-200 p-4 dark:border-slate-700"
+          >
+            <h4 className="text-sm text-slate-500">Low stock</h4>
+            <p className="mt-2 text-2xl font-bold tabular-nums break-all text-amber-700 dark:text-amber-300"
+              data-value={data.inventory.lowStock}>
+              {data.inventory.lowStock.toLocaleString()}
+            </p>
+            <p className="mt-1 text-xs text-slate-500">Includes out-of-stock products</p>
+          </article>
+
+          <article
+            data-kpi="out-of-stock-products"
+            className="rounded-lg border border-slate-200 p-4 dark:border-slate-700"
+          >
+            <h4 className="text-sm text-slate-500">Out of stock</h4>
+            <p className="mt-2 text-2xl font-bold tabular-nums break-all text-red-700 dark:text-red-300"
+              data-value={data.inventory.outOfStock}>
+              {data.inventory.outOfStock.toLocaleString()}
+            </p>
+          </article>
+        </div>
+
+        <h4 className="mt-6 font-semibold">Low-stock alerts</h4>
+
+        {data.inventory.lowStockProducts.length === 0 ? (
+          <p className="mt-2 text-sm text-slate-500">
+            No low-stock alerts.
+          </p>
+        ) : (
+          <>
+            <ul className="mt-3 divide-y divide-slate-200 dark:divide-slate-800">
+              {data.inventory.lowStockProducts.map(product => (
+                <li
+                  key={product.id}
+                  className="flex flex-wrap items-center justify-between gap-3 py-3"
+                >
+                  <div className="min-w-0">
+                    <p className="font-medium break-words">{product.name}</p>
+                    <p className="text-xs text-slate-500 break-all">{product.sku}</p>
+                  </div>
+
+                  <div className="min-w-0 text-sm">
+                    <p className={`font-semibold break-all ${product.stock_quantity === 0
+                      ? 'text-red-700 dark:text-red-300'
+                      : 'text-amber-700 dark:text-amber-300'}`}>
+                      {product.stock_quantity === 0 ? 'Out of stock' : 'Low stock'}
+                    </p>
+                    <p className="break-all">
+                      Stock: {product.stock_quantity.toLocaleString()} {product.unit}
+                    </p>
+                    <p className="text-xs text-slate-500 break-all">
+                      Threshold: {product.low_stock_threshold.toLocaleString()}
+                    </p>
+                  </div>
+                </li>
+              ))}
+            </ul>
+
+            <p className="mt-3 text-xs text-slate-500">
+              Showing {data.inventory.lowStockProducts.length} of {data.inventory.lowStock} alerts.
+            </p>
+          </>
+        )}
+      </section>
 
       <section className={cardClass} aria-label="Pipeline totals by currency">
         <h3 className="text-lg font-semibold">Open pipeline by currency</h3>

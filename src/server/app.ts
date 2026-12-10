@@ -1650,7 +1650,31 @@ export function createApp(db: DatabaseSync) {
       LIMIT 10
     `).all(businessId);
 
+    const inventoryCounts = db.prepare(`
+      SELECT
+        COUNT(*) AS activeProducts,
+        COUNT(CASE WHEN stock_quantity <= low_stock_threshold THEN 1 END) AS lowStock,
+        COUNT(CASE WHEN stock_quantity = 0 THEN 1 END) AS outOfStock
+      FROM products
+      WHERE business_id = ? AND archived = 0
+    `).get(businessId);
+
+    const lowStockProducts = db.prepare(`
+      SELECT id, name, sku, unit, stock_quantity, low_stock_threshold
+      FROM products
+      WHERE business_id = ? AND archived = 0
+        AND stock_quantity <= low_stock_threshold
+      ORDER BY stock_quantity ASC, name COLLATE NOCASE ASC, id ASC
+      LIMIT 10
+    `).all(businessId);
+
     res.json({
+      inventory: {
+        activeProducts: Number(inventoryCounts?.activeProducts ?? 0),
+        lowStock: Number(inventoryCounts?.lowStock ?? 0),
+        outOfStock: Number(inventoryCounts?.outOfStock ?? 0),
+        lowStockProducts
+      },
       customers: { active: activeCustomers, activeContacts },
       leads: { total: totalLeads, byStatus: leadsByStatus },
       deals: { total: totalDeals, byStatus: dealsByStatus },
@@ -1725,7 +1749,7 @@ export function createApp(db: DatabaseSync) {
 
   // Called only inside BEGIN IMMEDIATE.
   // Explicit positive rowids avoid the historical -1 sentinel conflict.
-  function nextInventoryRowid(table: 'product_categories' | 'products'): bigint {
+  function nextInventoryRowid(table: 'product_categories' | 'products' | 'inventory_movements'): bigint {
     const statement = db.prepare(`
       SELECT rowid AS rid
       FROM ${table}
@@ -2446,6 +2470,321 @@ export function createApp(db: DatabaseSync) {
     }
 
     res.json({ message: 'Product archived' });
+  });
+
+
+  // Batch 04C: immutable inventory movement ledger.
+  const movementQuantitySchema = z.number().int()
+    .min(0).max(Number.MAX_SAFE_INTEGER);
+
+  const movementReasonSchema = z.string().trim().min(1).max(2000);
+
+  const movementCreateSchema = z.discriminatedUnion('movement_type', [
+    z.object({
+      product_id: z.string().uuid(),
+      movement_type: z.literal('in'),
+      quantity: movementQuantitySchema.min(1),
+      reason: movementReasonSchema
+    }).strict(),
+    z.object({
+      product_id: z.string().uuid(),
+      movement_type: z.literal('out'),
+      quantity: movementQuantitySchema.min(1),
+      reason: movementReasonSchema
+    }).strict(),
+    z.object({
+      product_id: z.string().uuid(),
+      movement_type: z.literal('adjustment'),
+      quantity: movementQuantitySchema,
+      expected_stock: movementQuantitySchema,
+      reason: movementReasonSchema
+    }).strict()
+  ]);
+
+  const movementListSchema = z.object({
+    search: z.string().trim().max(255).optional().default(''),
+    productId: z.string().uuid().optional(),
+    movementType: z.enum(['in', 'out', 'adjustment']).optional(),
+    page: z.string().regex(/^[1-9]\d*$/)
+      .transform(Number)
+      .pipe(z.number().int().min(1).max(Number.MAX_SAFE_INTEGER))
+      .optional().default(1),
+    limit: z.string().regex(/^[1-9]\d*$/)
+      .transform(Number)
+      .pipe(z.number().int().min(1).max(100))
+      .optional().default(20)
+  }).strict();
+
+  const movementProjection = `
+    m.id, m.product_id, m.ledger_seq,
+    m.movement_type, m.quantity_delta,
+    m.quantity_before, m.quantity_after,
+    m.reason, m.created_by, m.created_at,
+    p.name AS product_name,
+    p.sku AS product_sku,
+    p.unit AS product_unit,
+    p.archived AS product_archived,
+    u.email AS actor_email
+  `;
+
+  const movementJoin = `
+    FROM inventory_movements m
+    JOIN products p
+      ON p.id = m.product_id
+      AND p.business_id = m.business_id
+    JOIN users u ON u.id = m.created_by
+  `;
+
+  app.get('/api/inventory/movements', (req, res) => {
+    if (!getSession(req)) {
+      res.status(401).json({ error: 'Not authenticated' });
+      return;
+    }
+
+    const parsed = movementListSchema.safeParse(req.query);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid movement query' });
+      return;
+    }
+
+    const businessId = inventoryBusinessId();
+    if (!businessId) {
+      res.status(400).json({ error: 'Business not configured' });
+      return;
+    }
+
+    const query = parsed.data;
+    const filters = ['m.business_id = ?'];
+    const params: string[] = [businessId];
+
+    if (query.productId) {
+      filters.push('m.product_id = ?');
+      params.push(query.productId);
+    }
+
+    if (query.movementType) {
+      filters.push('m.movement_type = ?');
+      params.push(query.movementType);
+    }
+
+    if (query.search) {
+      const pattern = `%${query.search.replace(/[\\%_]/g, '\\$&')}%`;
+
+      filters.push(`(
+        p.name LIKE ? ESCAPE '\\'
+        OR p.sku LIKE ? ESCAPE '\\'
+        OR m.reason LIKE ? ESCAPE '\\'
+      )`);
+      params.push(pattern, pattern, pattern);
+    }
+
+    const where = filters.join(' AND ');
+
+    const total = Number(db.prepare(`
+      SELECT COUNT(*) AS total
+      ${movementJoin}
+      WHERE ${where}
+    `).get(...params)?.total ?? 0);
+
+    const pageCount = Math.max(1, Math.ceil(total / query.limit));
+    const page = Math.min(query.page, pageCount);
+
+    const movements = db.prepare(`
+      SELECT ${movementProjection}
+      ${movementJoin}
+      WHERE ${where}
+      ORDER BY m.created_at DESC,
+        m.product_id ASC, m.ledger_seq DESC, m.id ASC
+      LIMIT ? OFFSET ?
+    `).all(...params, query.limit, (page - 1) * query.limit);
+
+    res.json({
+      movements,
+      page,
+      limit: query.limit,
+      total,
+      pageCount
+    });
+  });
+
+  app.get('/api/inventory/movements/:id', (req, res) => {
+    if (!getSession(req)) {
+      res.status(401).json({ error: 'Not authenticated' });
+      return;
+    }
+
+    const parsed = z.string().uuid().safeParse(req.params.id);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid movement ID' });
+      return;
+    }
+
+    const businessId = inventoryBusinessId();
+    if (!businessId) {
+      res.status(400).json({ error: 'Business not configured' });
+      return;
+    }
+
+    const movement = db.prepare(`
+      SELECT ${movementProjection}
+      ${movementJoin}
+      WHERE m.id = ? AND m.business_id = ?
+    `).get(parsed.data, businessId);
+
+    if (!movement) {
+      res.status(404).json({ error: 'Movement not found' });
+      return;
+    }
+
+    res.json(movement);
+  });
+
+  app.post('/api/inventory/movements', (req, res) => {
+    const session = inventoryMutationSession(req, res);
+    if (!session) return;
+
+    const parsed = movementCreateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid movement data' });
+      return;
+    }
+
+    const values = parsed.data;
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const businessId = inventoryBusinessId();
+
+      if (!businessId) {
+        db.exec('ROLLBACK');
+        res.status(400).json({ error: 'Business not configured' });
+        return;
+      }
+
+      const product = db.prepare(`
+        SELECT id, stock_quantity, archived
+        FROM products
+        WHERE id = ? AND business_id = ?
+      `).get(values.product_id, businessId);
+
+      if (!product) {
+        db.exec('ROLLBACK');
+        res.status(404).json({ error: 'Product not found' });
+        return;
+      }
+
+      if (product.archived === 1) {
+        db.exec('ROLLBACK');
+        res.status(409).json({ error: 'Archived product is read-only' });
+        return;
+      }
+
+      const before = BigInt(Number(product.stock_quantity));
+      const quantity = BigInt(values.quantity);
+      const maximum = BigInt(Number.MAX_SAFE_INTEGER);
+
+      if (values.movement_type === 'adjustment' &&
+          BigInt(values.expected_stock) !== before) {
+        db.exec('ROLLBACK');
+        res.status(409).json({
+          error: 'Stock has changed. Refresh and try again.'
+        });
+        return;
+      }
+
+      const delta = values.movement_type === 'in'
+        ? quantity
+        : values.movement_type === 'out'
+          ? -quantity
+          : quantity - before;
+
+      const after = before + delta;
+
+      if (delta === 0n || after < 0n || after > maximum) {
+        db.exec('ROLLBACK');
+        res.status(409).json({
+          error: delta === 0n
+            ? 'Movement must change stock'
+            : after < 0n
+              ? 'Insufficient stock'
+              : 'Stock quantity exceeds safe limit'
+        });
+        return;
+      }
+
+      const previous = db.prepare(`
+        SELECT ledger_seq, quantity_after
+        FROM inventory_movements
+        WHERE business_id = ? AND product_id = ?
+        ORDER BY ledger_seq DESC
+        LIMIT 1
+      `).get(businessId, values.product_id);
+
+      const previousSequence = BigInt(
+        Number(previous?.ledger_seq ?? 0)
+      );
+
+      if (BigInt(Number(previous?.quantity_after ?? 0)) !== before) {
+        throw new Error('Inventory ledger balance mismatch');
+      }
+
+      if (previousSequence >= maximum) {
+        db.exec('ROLLBACK');
+        res.status(409).json({ error: 'Ledger sequence exhausted' });
+        return;
+      }
+
+      const sequence = previousSequence + 1n;
+      const id = randomUUID();
+      const now = new Date().toISOString();
+
+      const result = db.prepare(`
+        INSERT INTO inventory_movements (
+          rowid, id, business_id, product_id,
+          ledger_seq, movement_type,
+          quantity_delta, quantity_before, quantity_after,
+          reason, created_by, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        nextInventoryRowid('inventory_movements'),
+        id, businessId, values.product_id,
+        Number(sequence), values.movement_type,
+        Number(delta), Number(before), Number(after),
+        values.reason, session.id, now
+      );
+
+      if (result.changes !== 1) {
+        throw new Error('Movement insert failed');
+      }
+
+      const updated = db.prepare(`
+        SELECT stock_quantity FROM products
+        WHERE id = ? AND business_id = ?
+      `).get(values.product_id, businessId);
+
+      if (!updated || updated.stock_quantity !== Number(after)) {
+        throw new Error('Inventory stock postcondition failed');
+      }
+
+      audit(session.id, 'inventory_movement_created');
+
+      db.exec('COMMIT');
+
+      res.status(201).json({
+        id,
+        product_id: values.product_id,
+        movement_type: values.movement_type,
+        ledger_seq: Number(sequence),
+        quantity_delta: Number(delta),
+        quantity_before: Number(before),
+        quantity_after: Number(after),
+        created_at: now
+      });
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
   });
 
   // Fallback for unknown API routes

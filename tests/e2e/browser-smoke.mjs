@@ -1907,6 +1907,567 @@ try {
 
 
 
+
+  // Batch 04C inventory browser validation.
+  {
+    await page.setViewportSize({ width: 1366, height: 768 });
+
+    const identity = await page.request.get(base + '/api/auth/me');
+    assert.equal(identity.status(), 200);
+
+    const token = (await identity.json()).csrfToken;
+    assert.ok(token);
+
+    const created = await page.request.post(base + '/api/products', {
+      headers: {
+        Origin: base,
+        'X-CSRF-Token': token
+      },
+      data: {
+        name: 'Synthetic 04C Browser Product',
+        sku: 'BROWSER-04C-001',
+        price_minor: 5000,
+        cost_minor: 3000,
+        currency: 'USD',
+        low_stock_threshold: 5
+      }
+    });
+
+    assert.equal(created.status(), 201);
+    const productId = (await created.json()).id;
+
+    await page.goto(base + '/inventory');
+
+    await page.getByRole('heading', {
+      name: 'Inventory Management',
+      exact: true
+    }).waitFor();
+
+    const search = page.getByLabel('Search inventory', {
+      exact: true
+    });
+
+    await search.fill('BROWSER-04C-001');
+
+    const row = page.getByRole('row').filter({
+      hasText: 'BROWSER-04C-001'
+    });
+
+    await row.waitFor();
+
+    assert.match(await row.innerText(), /Out of stock/);
+
+    pass('Inventory stock overview and search');
+
+    const record = page.getByRole('button', {
+      name: 'Record movement for Synthetic 04C Browser Product',
+      exact: true
+    });
+
+    const form = page.getByRole('region', {
+      name: 'Record Stock Movement'
+    });
+
+    async function recordMovement(type, quantity, reason) {
+      await record.click();
+      await form.waitFor();
+
+      await form.getByLabel('Movement type', {
+        exact: true
+      }).selectOption(type);
+
+      await form.getByLabel(
+        type === 'adjustment' ? 'New stock quantity' : 'Quantity',
+        { exact: true }
+      ).fill(String(quantity));
+
+      await form.getByLabel('Reason', {
+        exact: true
+      }).fill(reason);
+
+      const saved = page.waitForResponse(response =>
+        response.url().endsWith('/api/inventory/movements') &&
+        response.request().method() === 'POST'
+      );
+
+      await form.getByRole('button', {
+        name: 'Save Movement',
+        exact: true
+      }).click();
+
+      assert.equal((await saved).status(), 201);
+
+      await form.waitFor({ state: 'hidden' });
+      await row.waitFor();
+    }
+
+    async function verifyStock(expected) {
+      const response = await page.request.get(
+        base + '/api/products/' + productId
+      );
+
+      assert.equal(response.status(), 200);
+      assert.equal((await response.json()).stock_quantity, expected);
+    }
+
+    await recordMovement('in', 10, 'Synthetic browser stock in');
+    await verifyStock(10);
+
+    pass('Inventory stock in through browser form');
+
+    await recordMovement('out', 4, 'Synthetic browser stock out');
+    await verifyStock(6);
+
+    pass('Inventory stock out through browser form');
+
+    await recordMovement('adjustment', 3, 'Synthetic browser adjustment');
+    await verifyStock(3);
+
+    pass('Inventory absolute stock adjustment');
+
+    await record.click();
+    await form.waitFor();
+
+    await form.getByLabel('Movement type', {
+      exact: true
+    }).selectOption('out');
+
+    await form.getByLabel('Quantity', {
+      exact: true
+    }).fill('100');
+
+    await form.getByLabel('Reason', {
+      exact: true
+    }).fill('Synthetic invalid movement');
+
+    assert.equal(await form.getByRole('button', {
+      name: 'Save Movement',
+      exact: true
+    }).isDisabled(), true);
+
+    await form.getByRole('button', {
+      name: 'Cancel',
+      exact: true
+    }).click();
+
+    await form.waitFor({ state: 'hidden' });
+    await row.waitFor();
+    await verifyStock(3);
+
+    pass('Inventory rejects invalid stock and supports cancellation');
+
+    await page.getByLabel('Low stock only', {
+      exact: true
+    }).check();
+
+    await row.waitFor();
+    assert.match(await row.innerText(), /Low stock/);
+
+    pass('Inventory low-stock filter');
+
+    await page.getByRole('button', {
+      name: 'Movement History',
+      exact: true
+    }).click();
+
+    await search.fill('BROWSER-04C-001');
+
+    const history = page.locator('article').filter({
+      hasText: 'BROWSER-04C-001'
+    });
+
+    await history.nth(2).waitFor();
+    assert.equal(await history.count(), 3);
+
+    assert.match(
+      await history.allTextContents().then(items => items.join(' ')),
+      /Synthetic browser adjustment/
+    );
+
+    pass('Inventory movement history displays all three movements');
+
+    await page.getByLabel('Movement type', {
+      exact: true
+    }).selectOption('out');
+
+    await page.getByText('1 movements', {
+      exact: true
+    }).waitFor();
+
+    await history.nth(0).waitFor();
+    await history.nth(1).waitFor({ state: 'hidden' });
+
+    assert.equal(await history.count(), 1);
+    assert.match(await history.first().innerText(), /Stock Out/);
+
+    pass('Inventory movement type filtering');
+
+    await checkLayout(390, 844);
+    await checkLayout(320, 640);
+
+    await page.getByRole('button', {
+      name: 'Stock Overview',
+      exact: true
+    }).click();
+
+    await search.fill('BROWSER-04C-001');
+    await row.waitFor();
+
+    await checkLayout(390, 844);
+    await checkLayout(320, 640);
+
+    await record.click();
+    await form.waitFor();
+
+    await checkLayout(390, 844);
+    await checkLayout(320, 640);
+
+    await form.getByRole('button', {
+      name: 'Cancel',
+      exact: true
+    }).click();
+
+    await form.waitFor({ state: 'hidden' });
+
+    pass('Inventory overview, history and form mobile layout');
+
+    await page.goto(base);
+
+    const overview = page.getByRole('region', {
+      name: 'Inventory alerts',
+      exact: true
+    });
+
+    await overview.waitFor();
+
+    const active = overview.locator(
+      '[data-kpi="active-products"] [data-value]'
+    );
+
+    const low = overview.locator(
+      '[data-kpi="low-stock-products"] [data-value]'
+    );
+
+    const dashboardResponse = await page.request.get(
+      base + '/api/dashboard'
+    );
+
+    assert.equal(dashboardResponse.status(), 200);
+    const dashboardData = (await dashboardResponse.json()).inventory;
+
+    assert.equal(
+      Number(await active.getAttribute('data-value')),
+      dashboardData.activeProducts
+    );
+
+    assert.equal(
+      Number(await low.getAttribute('data-value')),
+      dashboardData.lowStock
+    );
+
+    await overview.getByRole('link', {
+      name: 'View Inventory',
+      exact: true
+    }).click();
+
+    await page.waitForURL('**/inventory');
+
+    pass('Dashboard inventory indicators and navigation');
+
+    // Verify stale adjustment recovery against a real competing movement.
+    await search.fill('BROWSER-04C-001');
+    await row.waitFor();
+
+    await record.click();
+    await form.waitFor();
+
+    await form.getByLabel('Movement type', {
+      exact: true
+    }).selectOption('adjustment');
+
+    await form.getByLabel('New stock quantity', {
+      exact: true
+    }).fill('8');
+
+    await form.getByLabel('Reason', {
+      exact: true
+    }).fill('Synthetic stale adjustment');
+
+    const competing = await page.request.post(
+      base + '/api/inventory/movements',
+      {
+        headers: {
+          Origin: base,
+          'X-CSRF-Token': token
+        },
+        data: {
+          product_id: productId,
+          movement_type: 'in',
+          quantity: 2,
+          reason: 'Synthetic competing stock movement'
+        }
+      }
+    );
+
+    assert.equal(competing.status(), 201);
+
+    const rejected = page.waitForResponse(response =>
+      response.url().endsWith('/api/inventory/movements') &&
+      response.request().method() === 'POST'
+    );
+
+    await form.getByRole('button', {
+      name: 'Save Movement',
+      exact: true
+    }).click();
+
+    assert.equal((await rejected).status(), 409);
+
+    await form.getByText(
+      'Stock has changed. Refresh and try again.',
+      { exact: true }
+    ).waitFor();
+
+    assert.equal(await form.getByRole('button', {
+      name: 'Save Movement',
+      exact: true
+    }).isDisabled(), true);
+
+    await form.getByRole('button', {
+      name: 'Close and Refresh',
+      exact: true
+    }).click();
+
+    await form.waitFor({ state: 'hidden' });
+    await row.waitFor();
+    await verifyStock(5);
+
+    pass('Inventory stale adjustment rejected and stock refreshed');
+
+    // Verify list error recovery without changing database contents.
+    const inventoryPattern = '**/api/products?*';
+
+    const failInventory = async route => {
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          error: 'Synthetic inventory loading failure'
+        })
+      });
+    };
+
+    await page.route(inventoryPattern, failInventory);
+
+    try {
+      await search.fill('Synthetic 04C Browser Product');
+
+      await page.getByText(
+        'Synthetic inventory loading failure',
+        { exact: true }
+      ).waitFor();
+
+      assert.equal(await row.count(), 0);
+    } finally {
+      await page.unroute(inventoryPattern, failInventory);
+    }
+
+    await page.getByRole('button', {
+      name: 'Retry',
+      exact: true
+    }).click();
+
+    await row.waitFor();
+    await verifyStock(5);
+
+    pass('Inventory list error and retry recovery');
+
+    // Verify failed mutation is not silently retried.
+    await record.click();
+    await form.waitFor();
+
+    await form.getByLabel('Quantity', {
+      exact: true
+    }).fill('2');
+
+    await form.getByLabel('Reason', {
+      exact: true
+    }).fill('Synthetic interrupted movement');
+
+    const mutationPattern = '**/api/inventory/movements';
+    let mutationAttempts = 0;
+
+    const failMutation = async route => {
+      if (route.request().method() !== 'POST') {
+        await route.continue();
+        return;
+      }
+
+      mutationAttempts += 1;
+
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          error: 'Synthetic mutation failure'
+        })
+      });
+    };
+
+    await page.route(mutationPattern, failMutation);
+
+    try {
+      await form.getByRole('button', {
+        name: 'Save Movement',
+        exact: true
+      }).click();
+
+      await form.getByText(
+        'Synthetic mutation failure',
+        { exact: true }
+      ).waitFor();
+
+      assert.equal(await form.getByRole('button', {
+        name: 'Save Movement',
+        exact: true
+      }).isDisabled(), true);
+
+      assert.equal(mutationAttempts, 1);
+    } finally {
+      await page.unroute(mutationPattern, failMutation);
+    }
+
+    await form.getByRole('button', {
+      name: 'Close and Refresh',
+      exact: true
+    }).click();
+
+    await form.waitFor({ state: 'hidden' });
+    await row.waitFor();
+    await verifyStock(5);
+
+    pass('Inventory failed mutation prevents automatic resubmission');
+
+    // Inventory permissions using existing synthetic role accounts.
+    for (const role of ['sales', 'manager']) {
+      const inventoryRoleContext = await browser.newContext({
+        viewport: { width: 1366, height: 768 }
+      });
+
+      try {
+        const rolePage = await inventoryRoleContext.newPage();
+        rolePage.setDefaultTimeout(15000);
+
+        rolePage.on('pageerror', error => {
+          pageErrors.push(error.message);
+        });
+
+        await rolePage.goto(base);
+        await rolePage.waitForURL('**/login');
+
+        await rolePage.getByLabel('Email').fill(
+          `browser-${role}@example.test`
+        );
+
+        await rolePage.getByLabel('Password').fill(password);
+
+        await rolePage.getByRole('button', {
+          name: 'Sign In'
+        }).click();
+
+        await rolePage.getByRole('heading', {
+          name: 'Dashboard', exact: true
+        }).waitFor();
+
+        await rolePage.goto(base + '/inventory');
+
+        await rolePage.getByRole('heading', {
+          name: 'Inventory Management', exact: true
+        }).waitFor();
+
+        const roleSearch = rolePage.getByLabel(
+          'Search inventory', { exact: true }
+        );
+
+        await roleSearch.fill('BROWSER-04C-001');
+
+        const roleRow = rolePage.getByRole('row').filter({
+          hasText: 'BROWSER-04C-001'
+        });
+
+        await roleRow.waitFor();
+
+        const roleRecord = rolePage.getByRole('button', {
+          name: 'Record movement for Synthetic 04C Browser Product',
+          exact: true
+        });
+
+        if (role === 'sales') {
+          assert.equal(await roleRecord.count(), 0);
+
+          await rolePage.getByRole('button', {
+            name: 'Movement History', exact: true
+          }).click();
+
+          await roleSearch.fill('BROWSER-04C-001');
+
+          const roleHistory = rolePage.locator('article').filter({
+            hasText: 'BROWSER-04C-001'
+          });
+
+          await roleHistory.nth(3).waitFor();
+
+          assert.equal(await roleHistory.count(), 4);
+          assert.equal(await roleRecord.count(), 0);
+
+          pass('Sales inventory access is read-only');
+        } else {
+          await roleRecord.click();
+
+          const roleForm = rolePage.getByRole('region', {
+            name: 'Record Stock Movement'
+          });
+
+          await roleForm.waitFor();
+
+          await roleForm.getByLabel('Movement type', {
+            exact: true
+          }).selectOption('in');
+
+          await roleForm.getByLabel('Quantity', {
+            exact: true
+          }).fill('1');
+
+          await roleForm.getByLabel('Reason', {
+            exact: true
+          }).fill('Synthetic manager stock movement');
+
+          const saved = rolePage.waitForResponse(response =>
+            response.url().endsWith('/api/inventory/movements') &&
+            response.request().method() === 'POST'
+          );
+
+          await roleForm.getByRole('button', {
+            name: 'Save Movement', exact: true
+          }).click();
+
+          assert.equal((await saved).status(), 201);
+
+          await roleForm.waitFor({ state: 'hidden' });
+          await roleRow.waitFor();
+
+          await verifyStock(6);
+
+          pass('Manager can record inventory movements');
+        }
+      } finally {
+        await inventoryRoleContext.close();
+      }
+    }
+
+
+  }
+
   await page.goto(base);
 
   await checkLayout(1366, 768);
@@ -1991,9 +2552,9 @@ try {
 
   pass('No uncaught browser JavaScript errors');
 
-  assert.equal(passed, 104);
+  assert.equal(passed, 119);
 
-  console.log(`BROWSER E2E: ${passed}/104 PASS`);
+  console.log(`BROWSER E2E: ${passed}/119 PASS`);
 
   await context.close();
 

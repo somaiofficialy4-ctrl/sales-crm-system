@@ -226,4 +226,146 @@ describe('Dashboard API', () => {
       error: 'Invalid single-business configuration'
     });
   });
+
+  it('returns empty inventory indicators for a fresh business', async () => {
+    const { agent, csrf } = await login();
+    await configure(agent, csrf);
+
+    const response = await agent.get('/api/dashboard');
+
+    expect(response.status).toBe(200);
+    expect(response.body.inventory).toEqual({
+      activeProducts: 0,
+      lowStock: 0,
+      outOfStock: 0,
+      lowStockProducts: []
+    });
+  });
+
+  it('updates inventory alerts after stock movements and excludes archived products', async () => {
+    const { agent, csrf } = await login();
+    await configure(agent, csrf);
+
+    async function createProduct(sku: string) {
+      const response = await agent.post('/api/products')
+        .set('Origin', origin)
+        .set('x-csrf-token', csrf)
+        .send({
+          name: `Synthetic ${sku}`,
+          sku,
+          price_minor: 5000,
+          cost_minor: 3000,
+          currency: 'USD',
+          low_stock_threshold: 5
+        });
+
+      expect(response.status).toBe(201);
+      return response.body.id as string;
+    }
+
+    async function move(id: string, type: string, quantity: number) {
+      const response = await agent.post('/api/inventory/movements')
+        .set('Origin', origin)
+        .set('x-csrf-token', csrf)
+        .send({
+          product_id: id,
+          movement_type: type,
+          quantity,
+          reason: 'Synthetic dashboard stock test'
+        });
+
+      expect(response.status).toBe(201);
+    }
+
+    const empty = await createProduct('DASH-EMPTY');
+    const low = await createProduct('DASH-LOW');
+    const healthy = await createProduct('DASH-HEALTHY');
+    const archived = await createProduct('DASH-ARCHIVED');
+
+    await move(low, 'in', 5);
+    await move(healthy, 'in', 10);
+
+    expect((await agent.post(`/api/products/${archived}/archive`)
+      .set('Origin', origin)
+      .set('x-csrf-token', csrf)
+      .send({})).status).toBe(200);
+
+    const first = await agent.get('/api/dashboard');
+
+    expect(first.status).toBe(200);
+    expect(first.body.inventory).toMatchObject({
+      activeProducts: 3,
+      lowStock: 2,
+      outOfStock: 1
+    });
+
+    expect(first.body.inventory.lowStockProducts.map(
+      (row: { id: string }) => row.id
+    )).toEqual([empty, low]);
+
+    await move(empty, 'in', 20);
+    await move(low, 'in', 1);
+    await move(healthy, 'out', 10);
+
+    const updated = await agent.get('/api/dashboard');
+
+    expect(updated.status).toBe(200);
+    expect(updated.body.inventory).toMatchObject({
+      activeProducts: 3,
+      lowStock: 1,
+      outOfStock: 1
+    });
+
+    expect(updated.body.inventory.lowStockProducts.map(
+      (row: { id: string }) => row.id
+    )).toEqual([healthy]);
+  });
+
+  it('limits alert rows without reducing totals and hides internal costs from sales', async () => {
+    const { agent, csrf } = await login();
+    await configure(agent, csrf);
+
+    for (let index = 0; index < 12; index += 1) {
+      const sku = `ALERT-${String(index).padStart(2, '0')}`;
+
+      const response = await agent.post('/api/products')
+        .set('Origin', origin)
+        .set('x-csrf-token', csrf)
+        .send({
+          name: sku,
+          sku,
+          price_minor: 5000,
+          cost_minor: 3000,
+          currency: 'USD',
+          low_stock_threshold: 5
+        });
+
+      expect(response.status).toBe(201);
+    }
+
+    db.exec("UPDATE users SET role = 'sales'");
+
+    const response = await agent.get('/api/dashboard');
+
+    expect(response.status).toBe(200);
+    expect(response.body.inventory).toMatchObject({
+      activeProducts: 12,
+      lowStock: 12,
+      outOfStock: 12
+    });
+
+    const alerts = response.body.inventory.lowStockProducts;
+    expect(alerts).toHaveLength(10);
+
+    expect(alerts.map((row: { sku: string }) => row.sku))
+      .toEqual(Array.from({ length: 10 }, (_, index) =>
+        `ALERT-${String(index).padStart(2, '0')}`));
+
+    for (const alert of alerts) {
+      expect(Object.keys(alert).sort()).toEqual([
+        'id', 'low_stock_threshold', 'name',
+        'sku', 'stock_quantity', 'unit'
+      ]);
+    }
+  });
 });

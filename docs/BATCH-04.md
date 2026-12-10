@@ -1,7 +1,7 @@
 # Batch 04 — Products and Inventory
 
 Status: IN PROGRESS. 04A and 04B implementation and validation
-complete. 04C and 04D pending.
+complete. 04C complete. 04D pending.
 
 ## Roadmap
 
@@ -60,7 +60,7 @@ Product/category/inventory browser tests are deferred to 04B–04D.
 - Browser E2E: 104/104 PASS.
 - See docs/BATCH-04B-RESULT.md.
 
-### 04C — Inventory Management (NEXT)
+### 04C — Inventory Management (COMPLETE)
 
 - Stock movement API and immutable movement history.
 - Transactional stock-in, stock-out and adjustment operations.
@@ -68,7 +68,7 @@ Product/category/inventory browser tests are deferred to 04B–04D.
 - Inventory frontend, low-stock alerts and dashboard integration.
 - Integration and browser regression tests.
 
-### 04D — Final Security Audit (PENDING)
+### 04D — Final Security Audit (NEXT)
 
 - Full Phase 4 security and consistency review.
 - Regression testing and final documentation.
