@@ -668,3 +668,32 @@ This supersedes all earlier next-action instructions.
 - No new Codex usage during final manual corrections.
 - Strict Free Mode: USD 0.00 additional cost.
 - Next: P10C checkpoint commit, then P10D Windows installer.
+
+## P10D Windows x64 installer checkpoint
+
+- Status: implementation, Kali cross-build and static inspection complete. Native Windows install, runtime, recovery, uninstall and reinstall qualification pending. Started from clean `main` at `914ed4f`, application version `1.0.0`.
+- Added the pinned x64 NSIS build to `package.json` and `packaging/windows.json`, the seven-resolution `packaging/icon.ico` derived from the Linux icon, and three regressions in `tests/unit/windows-packaging.test.ts`. Updated the desktop guide and this checkpoint. Linux packaging, lockfile and desktop runtime source stayed unchanged.
+- The first cross-build hit `getaddrinfo EAI_AGAIN github.com` in the sandbox. The authorized build succeeded, and the final rebuild omitted the per-machine updater helper and update feed configuration. The builder used already-installed Wine for NSIS uninstaller generation. No native Windows runtime was exercised.
+- Final installer `dist/release-windows/Sales-CRM-System-Setup-1.0.0-x64.exe`: SHA256 `ce5e4c764758a9169a0159ae9a28353f91d241fe3d8ea8f258da9e2c1af04ebe`. Adjacent blockmap: SHA256 `cad8016f5829bc8e7b9ffd6bdfe0e8aca4395238805d226468c20efabb5c0ead`.
+- Verified the NSIS launcher manifest, icon and version resources, embedded uninstaller, AMD64 app, unsigned PE headers and ASAR allowlist. The embedded app and ASAR matched the unpacked copies.
+- Node syntax, typecheck, ESLint, desktop build and Git diff checks passed. Focused desktop, operations and packaging tests 18/18. Full suite 260/260, with all three packaging tests rerun successfully after the final configuration change. Both original Linux artifact hashes match the recorded P10C values.
+- Next action: stop at P10D for manual review. On a Windows x64 standard-user fixture, verify the installer SHA256 and run the native qualification in [P10-DESKTOP.md](P10-DESKTOP.md). USD 0.00 additional spending. No dependency or system package installation, real database access, commit, push, deployment or publication.
+
+
+## P10D final manual validation
+
+This supersedes earlier P10D next-action instructions.
+
+- Windows installer and blockmap SHA256 verified manually.
+- Both Linux installer SHA256 values remain unchanged.
+- Windows configuration, icon and regression source reviewed.
+- Fixed duplicate Vitest discovery through the Wine root symlink.
+- Restricted test discovery to tests/ and excluded packaging caches.
+- Focused Windows packaging tests: 3/3, one test file.
+- Full automated suite: 260/260, 22 test files.
+- Typecheck, ESLint and Git diff check passed.
+- Native Windows installation and runtime remain unverified.
+- No additional dependencies or system packages installed.
+- No additional Codex usage during manual correction.
+- Strict Free Mode: USD 0.00 additional spending.
+- Next: P10D checkpoint commit, then P10E final qualification.

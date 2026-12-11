@@ -1,0 +1,39 @@
+{
+  "appId": "com.salescrmsystem.desktop",
+  "productName": "Sales CRM System",
+  "electronVersion": "45.7.0",
+  "asar": true,
+  "npmRebuild": false,
+  "publish": null,
+  "directories": {
+    "output": "dist/release-windows"
+  },
+  "files": [
+    "src/desktop/main.mjs",
+    "dist/desktop/backend.js",
+    "dist/client/**/*",
+    "!**/*.map"
+  ],
+  "win": {
+    "target": [
+      {
+        "target": "nsis",
+        "arch": ["x64"]
+      }
+    ],
+    "icon": "packaging/icon.ico"
+  },
+  "nsis": {
+    "artifactName": "Sales-CRM-System-Setup-${version}-${arch}.${ext}",
+    "oneClick": true,
+    "perMachine": false,
+    "packElevateHelper": false,
+    "installerIcon": "packaging/icon.ico",
+    "uninstallerIcon": "packaging/icon.ico",
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "shortcutName": "Sales CRM System",
+    "uninstallDisplayName": "Sales CRM System",
+    "deleteAppDataOnUninstall": false
+  }
+}

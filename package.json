@@ -13,7 +13,8 @@
     "dev:desktop": "npm run build:desktop && electron src/desktop/main.mjs",
     "build:desktop": "npm run build && vite build --ssr src/desktop/backend.ts --outDir dist/desktop",
     "package:linux": "npm run build:desktop && electron-builder --config packaging/linux.json --linux deb AppImage --x64",
-    "test:packaged:linux": "node tests/e2e/packaged-linux-smoke.mjs"
+    "test:packaged:linux": "node tests/e2e/packaged-linux-smoke.mjs",
+    "package:windows": "npm run build:desktop && electron-builder --config packaging/windows.json --win nsis --x64 --publish never"
   },
   "keywords": [],
   "type": "module",

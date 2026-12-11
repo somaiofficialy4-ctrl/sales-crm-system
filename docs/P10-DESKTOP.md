@@ -57,10 +57,59 @@ npm run test:packaged:linux -- dist/p10c-appimage/squashfs-root/sales-crm-system
 
 The AppImage command tests the runtime in extract-and-run mode. It requires the generated AppRun's unprivileged user-namespace probe to succeed. The final command tests the explicitly extracted Electron payload with the AppImage runtime and AppRun bypassed. Prefix a run with `DEBUG=pw:protocol` to trace the initialization commands if Playwright stalls. The revised harness waits for the CRM setup or login page before attaching Playwright. Native X11 qualification passed for all three packaged runtime modes.
 
+## P10D Windows x64 installer
+
+Run `npm run package:windows` with the installed project toolchain. The command builds the desktop client and backend, then invokes the pinned electron-builder `26.15.3` and Electron `45.7.0` for an x64 NSIS installer. The target file is `dist/release-windows/Sales-CRM-System-Setup-1.0.0-x64.exe`. The Windows output directory is separate from the verified Linux artifacts. The first cross-build may need network access to download the pinned Windows Electron runtime and packaging tools.
+
+The one-click installer targets the current user and provides desktop and Start Menu shortcuts and an Installed Apps uninstall entry. It uses the CRM icon at seven resolutions, from 16 to 256 pixels. Installation files and the existing `%LOCALAPPDATA%\Sales CRM System\` data directory remain separate. The installer is configured to preserve the database, backups and profile on uninstall. This checkpoint uses an unsigned installer.
+
+### Kali cross-build results
+
+The final cross-build succeeded using the pinned builder and the host's existing Wine tooling for NSIS uninstaller generation. The first attempt hit sandbox DNS resolution for GitHub and the authorized run succeeded. The final installer contains the standard 32-bit NSIS launcher and an AMD64 Electron payload. Static inspection verified the launcher's `asInvoker` manifest, version metadata, seven icon resources, bundled uninstaller and unsigned PE headers. The embedded executable and ASAR matched the unpacked output. The ASAR contains the desktop entry point, compiled frontend and backend, and production dependencies. It contains no project databases, backups, test code, development records or source maps. The payload omits the per-machine elevation helper and update feed configuration.
+
+| File under `dist/release-windows/` | SHA256 |
+| --- | --- |
+| `Sales-CRM-System-Setup-1.0.0-x64.exe` (117,765,013 bytes) | `ce5e4c764758a9169a0159ae9a28353f91d241fe3d8ea8f258da9e2c1af04ebe` |
+| `Sales-CRM-System-Setup-1.0.0-x64.exe.blockmap` | `cad8016f5829bc8e7b9ffd6bdfe0e8aca4395238805d226468c20efabb5c0ead` |
+
+Node syntax, typecheck, ESLint, desktop build and Git diff checks passed. Focused desktop, operations and Windows packaging tests passed 18/18. The full suite passed 260/260, and the three packaging checks passed again with the final configuration. Both Linux installers still match the P10C SHA256 values below. Native Windows execution remains pending. Additional spending was USD 0.00.
+
+### Final manual validation
+
+Manual review confirmed all four recorded artifact checksums.
+Wine's root-directory symbolic link caused duplicate Vitest
+test discovery. The Vite configuration now restricts Vitest
+discovery to the tests directory and excludes packaging caches.
+
+After correction:
+
+- Windows packaging tests: 3/3 in one test file.
+- Full automated suite: 260/260 in 22 test files.
+- No duplicate Wine-cache test discovery.
+- Typecheck, ESLint and Git diff check passed.
+- Production runtime source and installer configuration unchanged.
+- Native Windows qualification remains pending.
+- Additional spending: USD 0.00.
+
+### Native Windows qualification
+
+Use a clean Windows x64 VM or a disposable standard-user account and synthetic records. Compare the installer hash with the checkpoint before running it.
+
+```powershell
+Get-FileHash .\Sales-CRM-System-Setup-1.0.0-x64.exe -Algorithm SHA256
+Get-AuthenticodeSignature .\Sales-CRM-System-Setup-1.0.0-x64.exe
+```
+
+1. Run the installer as the standard user. Record the install path and verify that Windows does not request elevation. Verify the installed app name and version, the Start Menu and desktop shortcuts, and the Installed Apps entry. Confirm that the install path is outside `%LOCALAPPDATA%\Sales CRM System\`.
+2. Launch from a shortcut, create a synthetic administrator and record, then create a backup in **Settings**. Verify the database, backup and profile paths and inherited ACLs under the local application data directory. Restart and verify login and data persistence. Launch from the second shortcut while the app is open and confirm that the existing window is focused and only one CRM instance owns the database.
+3. In a disposable test launch, verify the window has context isolation and sandboxing on, Node integration off, and no preload. Confirm the renderer has no Node globals, disallows popups and cross-origin navigation, and denies permission requests. Use `Get-NetTCPConnection -State Listen -OwningProcess <main PID>` to find the IPv4 loopback listener. A direct PowerShell or curl request to `http://127.0.0.1:<port>/api/health` must return HTTP 403. Verify authentication, roles and CSRF on mutations from the authorized Electron session. Close the app and confirm that the process exits and the loopback listener closes.
+4. Stage the synthetic backup and follow the restore and previous-generation recovery procedure above using the installed executable. Confirm that a plain restart selects the recovered database and that the other generation is preserved.
+5. With the app fully closed, record hashes of the synthetic SQLite and backup files. Uninstall through Installed Apps as the same user. Verify that the program and its shortcuts are removed and that the data files and their hashes are retained. Reinstall, sign in with the same administrator, and verify that the record and backup are still present without repeating initial setup.
+
 ## Remaining work
 
-- Qualify Debian system-wide installation, native AppImage FUSE execution and a native Windows build, including Windows ACL inheritance and interruption durability. Verify the system print dialog and printer output.
-- Implement the Windows installer and qualify signing and release updates.
+- Qualify Debian system-wide installation and native AppImage FUSE execution. Verify the system print dialog and printer output.
+- Qualify native Windows installation, runtime, uninstall and reinstall, including ACL inheritance and interruption durability. Signing and release updates remain separate work.
 - Decide whether a later development phase needs hot reload or persistent desktop login.
 
 ## P10B validation
@@ -101,7 +150,7 @@ The desktop build and all three focused desktop integration tests passed. The pr
 - Final syntax, typecheck, ESLint and Git diff checks passed.
 - No production security settings weakened.
 - Debian system-wide installation and native AppImage FUSE execution remain pending for P10E.
-- Windows installer implementation remains pending for P10D.
+- Windows installer implementation and cross-build completed in P10D; native Windows qualification remains pending.
 
 ### Final Linux artifact SHA256
 
