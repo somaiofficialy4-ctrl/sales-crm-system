@@ -7,7 +7,7 @@ financial reporting and business operations.
 **Developed by Yahye**
 
 ![Development](https://img.shields.io/badge/Development-Complete-success)
-![Validation](https://img.shields.io/badge/Validation-387%2F387-success)
+![Automated tests](https://img.shields.io/badge/Automated_tests-288%2F288-success)
 ![TypeScript](https://img.shields.io/badge/TypeScript-React-blue)
 ![Database](https://img.shields.io/badge/Database-SQLite-blue)
 
@@ -26,7 +26,7 @@ financial reporting and business operations.
 
 - All seven planned implementation batches completed.
 - Application database schema: V9.
-- Latest full regression run: 387/387 checks passed.
+- P10E validation: 430/430 combined checks passed. Desktop release candidates built and inspected. Publication pending. See the [release qualification report](docs/P10E-RELEASE-QUALIFICATION.md).
 - Local-first architecture with no mandatory paid APIs.
 
 ## Features
@@ -149,21 +149,30 @@ Open:
 
 Complete administrator setup on the first launch.
 
+### Desktop installer candidates
+
+The 1.0.0 candidates are an amd64 Debian package, a Linux x86-64 AppImage and a Windows x64 NSIS installer. Verify local copies from the project root with `sha256sum -c docs/release/SHA256SUMS`. These unsigned artifacts are release candidates. The corrected AppImage launcher preserves sandboxing. Native installation qualification remains incomplete. Use the [qualification report](docs/release/P10E-initial-qualification.md#manual-qualification-and-release-gates) for approved Debian installation and native Windows verification procedures.
+
+On Linux, the packaged database is stored under `$XDG_DATA_HOME/sales-crm-system/` or `~/.local/share/sales-crm-system/`. On Windows, it is under `%LOCALAPPDATA%\Sales CRM System\`. See the [desktop guide](docs/P10-DESKTOP.md) for restore, recovery and installer configuration.
+
 ## Validation
 
     npm run typecheck
     npm run lint
-    npm test
+    npm test -- --maxWorkers=2
     npm run build
     npm run test:e2e
 
-Latest full regression results:
+P10E results:
 
 | Check | Result |
 |---|---|
-| Automated tests | 247/247 |
-| Browser checks | 140/140 |
-| Combined checks | 387/387 |
+| Automated tests | 288/288 across 24 files |
+| Browser checks | 140/140 passed |
+| Packaged Linux runtime | 4/4 invocation modes and 16/16 startup cycles passed |
+| Process lifecycle | 2/2 PASS |
+| Combined validation | 430/430 PASS |
+| Windows payload | Static inspection PASS |
 | Typecheck | PASS |
 | Lint | PASS |
 | Production frontend build | PASS |
@@ -192,10 +201,11 @@ The latest measured main bundle is 88.51 kB compressed.
 
 - Designed for local, single-business operation.
 - Public internet deployment has not been qualified.
+- System-wide Debian installation, native AppImage FUSE, native Windows installation and runtime, system print dialogs and physical printers remain unqualified.
 - AI integration uses synthetic provider tests; real local model
   performance has not been qualified.
-- Backup staging is tested, but full server restart recovery
-  has not yet been independently verified.
+- Packaged Linux backup, restore and previous-generation recovery passed.
+  Native Windows recovery remains unqualified.
 - A dedicated backup rename failure regression test is outstanding.
 - The filesystem and SQLite audit log do not share a single
   crash-atomic transaction.

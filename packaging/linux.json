@@ -14,8 +14,7 @@
   ],
   "linux": {
     "target": [
-      "deb",
-      "AppImage"
+      "deb"
     ],
     "executableName": "sales-crm-system",
     "icon": "packaging/icon.png",
@@ -33,7 +32,5 @@
     "maintainer": "Sales CRM System Maintainers <maintainers@salescrmsystem.invalid>",
     "packageCategory": "office"
   },
-  "appImage": {
-    "artifactName": "Sales-CRM-System-${version}-x86_64.AppImage"
-  }
+  "publish": null
 }

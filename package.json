@@ -12,9 +12,11 @@
     "test:e2e": "node tests/e2e/browser-smoke.mjs",
     "dev:desktop": "npm run build:desktop && electron src/desktop/main.mjs",
     "build:desktop": "npm run build && vite build --ssr src/desktop/backend.ts --outDir dist/desktop",
-    "package:linux": "npm run build:desktop && electron-builder --config packaging/linux.json --linux deb AppImage --x64",
+    "package:linux": "node packaging/package-linux.mjs",
     "test:packaged:linux": "node tests/e2e/packaged-linux-smoke.mjs",
-    "package:windows": "npm run build:desktop && electron-builder --config packaging/windows.json --win nsis --x64 --publish never"
+    "package:windows": "npm run build:desktop && electron-builder --config packaging/windows.json --win nsis --x64 --publish never",
+    "package:deb": "npm run build:desktop && electron-builder --config packaging/linux.json --linux deb --x64 --publish never",
+    "package:appimage": "npm run build:desktop && electron-builder --config packaging/appimage.json --linux AppImage --x64 --publish never"
   },
   "keywords": [],
   "type": "module",

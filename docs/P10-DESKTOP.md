@@ -38,24 +38,39 @@ The renderer uses context isolation and the Chromium sandbox with Node integrati
 
 ## P10C Linux x64 packaging
 
-The pinned [electron-builder](https://www.electron.build/v26/docs/) development dependency builds the Linux x64 packages with `npm run package:linux`. Both `sales-crm-system_1.0.0_amd64.deb` and `Sales-CRM-System-1.0.0-x86_64.AppImage` are present under `dist/release/`. All three Linux packaged runtime smoke tests passed on native X11.
+Separate packaging commands:
 
-The smoke harness uses synthetic home and XDG directories and isolates each launch's process session and temporary directory. It identifies the owned Electron PID over raw Chromium CDP before initializing Playwright. The Electron main inspector checks the actual window's context-isolation preference. Shutdown checks the process session and all three loopback listeners before separately requiring exit status 0 from the launcher.
+    npm run package:deb
+    npm run package:appimage
 
-From the project root in a terminal on the native X11 desktop, run each qualification separately:
+Combined packaging command:
 
-```bash
-mkdir -p dist/p10c-deb dist/p10c-appimage
-dpkg-deb -x dist/release/sales-crm-system_1.0.0_amd64.deb dist/p10c-deb
-npm run test:packaged:linux -- 'dist/p10c-deb/opt/Sales CRM System/sales-crm-system'
+    npm run package:linux -- --config.electronDist="$PWD/node_modules/electron/dist"
 
-npm run test:packaged:linux -- dist/release/Sales-CRM-System-1.0.0-x86_64.AppImage
+The combined wrapper builds once and forwards the local Electron
+distribution override to both packaging targets.
 
-(cd dist/p10c-appimage && ../release/Sales-CRM-System-1.0.0-x86_64.AppImage --appimage-extract)
-npm run test:packaged:linux -- dist/p10c-appimage/squashfs-root/sales-crm-system
-```
+Eight simulated command regression tests passed.
+A real combined build through the wrapper remains untested.
 
-The AppImage command tests the runtime in extract-and-run mode. It requires the generated AppRun's unprivileged user-namespace probe to succeed. The final command tests the explicitly extracted Electron payload with the AppImage runtime and AppRun bypassed. Prefix a run with `DEBUG=pw:protocol` to trace the initialization commands if Playwright stalls. The revised harness waits for the CRM setup or login page before attaching Playwright. Native X11 qualification passed for all three packaged runtime modes.
+Default output directories:
+
+- Debian: dist/release/
+- AppImage: dist/release-appimage-candidate/
+
+Final qualified candidates:
+
+- dist/final-linux-deb/
+- dist/final-linux-appimage/
+
+The corrected AppImage uses a secure custom AppRun launcher.
+Its desktop entry is Exec=AppRun %U.
+
+Four native X11 invocation modes and 16 startup cycles passed,
+including authentication, sandboxing, backup, restore, recovery
+and clean shutdown with synthetic data.
+
+Native FUSE and system-wide Debian installation remain unqualified.
 
 ## P10D Windows x64 installer
 
@@ -106,6 +121,35 @@ Get-AuthenticodeSignature .\Sales-CRM-System-Setup-1.0.0-x64.exe
 4. Stage the synthetic backup and follow the restore and previous-generation recovery procedure above using the installed executable. Confirm that a plain restart selects the recovered database and that the other generation is preserved.
 5. With the app fully closed, record hashes of the synthetic SQLite and backup files. Uninstall through Installed Apps as the same user. Verify that the program and its shortcuts are removed and that the data files and their hashes are retained. Reinstall, sign in with the same administrator, and verify that the record and backup are still present without repeating initial setup.
 
+## P10E final desktop release qualification
+
+Final available-host validation:
+
+- Vitest: 288/288 across 24 files.
+- Browser E2E: 140/140.
+- Process lifecycle: 2/2.
+- Combined validation: 430/430.
+- Packaging regressions: 31/31, included in Vitest.
+- Linux runtime: 4/4 invocation modes.
+- Linux startup cycles: 16/16.
+- Windows embedded payload: static inspection PASS.
+- Final artifact integrity: 4/4.
+- Three application ASARs are byte-identical.
+- Typecheck, ESLint, production build and Git diff checks passed.
+
+The earlier AppImage security and browser reload failures
+have been corrected.
+
+See the [qualification report](P10E-RELEASE-QUALIFICATION.md)
+and [final checksums](release/SHA256SUMS).
+
+Native Windows, native FUSE, system-wide Debian installation
+and physical printing remain unqualified.
+
+Windows installers are unsigned.
+Publication remains pending.
+Additional spending: USD 0.00.
+
 ## Remaining work
 
 - Qualify Debian system-wide installation and native AppImage FUSE execution. Verify the system print dialog and printer output.
@@ -136,7 +180,7 @@ The first runtime download stalled. The official Linux archive passed the releas
 The desktop build and all three focused desktop integration tests passed. The previously recorded full run remains 250 automated tests and 140 browser checks. This native validation run exercised only the desktop tests.
 
 
-## P10C final Linux validation
+## P10C historical Linux validation
 
 - Linux x64 DEB and AppImage version 1.0.0 built successfully.
 - Native X11 extracted Debian runtime: PASS.
@@ -152,7 +196,7 @@ The desktop build and all three focused desktop integration tests passed. The pr
 - Debian system-wide installation and native AppImage FUSE execution remain pending for P10E.
 - Windows installer implementation and cross-build completed in P10D; native Windows qualification remains pending.
 
-### Final Linux artifact SHA256
+### Historical P10C artifact SHA256
 
 - sales-crm-system_1.0.0_amd64.deb:
   `b1dd8eb7434c12bc1149115679c89f8be0b9b59373f8aa6af8323a7d6ebc4196`

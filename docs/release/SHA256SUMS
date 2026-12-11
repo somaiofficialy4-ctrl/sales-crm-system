@@ -1,0 +1,4 @@
+ce745206a983afb5e94ad4ebc53b8161a8147fd712b27e8b6029802df32d15c2  dist/final-linux-deb/sales-crm-system_1.0.0_amd64.deb
+48aae8f9c833494f89d8fcfbe41252a32527273f9e30fc95f638dec788785df7  dist/final-linux-appimage/Sales-CRM-System-1.0.0-x86_64.AppImage
+32b11b5be08c0faaaec0ab74310dbd920f7f8d465532671bf0bf1a2365318df5  dist/final-windows/Sales-CRM-System-Setup-1.0.0-x64.exe
+5ac14889af312c3870de73b9be912862da3a2b69b2f461dff1e6c47cb9e6ba9c  dist/final-windows/Sales-CRM-System-Setup-1.0.0-x64.exe.blockmap

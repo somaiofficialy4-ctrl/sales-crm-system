@@ -76,8 +76,8 @@ async function protocol(endpoint, method, params) {
   }
 }
 
-async function start() {
-  const owned = await launch(['--inspect=127.0.0.1:0', '--remote-debugging-port=0']);
+async function start(...args) {
+  const owned = await launch(['--inspect=127.0.0.1:0', '--remote-debugging-port=0', ...args]);
   const endpointFrom = (pattern, name) => waitFor(() => {
     if (owned.status) throw new Error(`Launcher exited during startup: ${JSON.stringify(owned.status)}\n${owned.output}`);
     return owned.output.match(pattern)?.[1];
@@ -174,6 +174,47 @@ async function submit(page, emailLabel, button, route, expectedStatus) {
   globalThis.console.log('PASS: authenticated login');
 }
 
+async function login({ page, inspector, origin }) {
+  await page.getByRole('button', { name: 'Sign In' }).waitFor();
+  assert.equal(await page.evaluate(async () => (await globalThis.fetch('/api/auth/me')).status), 401);
+  await submit(page, 'Email', 'Sign In', '/api/auth/login', 200);
+  // The CRM uses a custom Electron session partition. Query that partition directly.
+  const flags = await protocol(inspector, 'Runtime.evaluate', {
+    expression: `(async () => {
+      const require = process.getBuiltinModule('module').createRequire(process.resourcesPath + '/app.asar/package.json');
+      const { BrowserWindow } = require('electron');
+      const origin = ${JSON.stringify(origin)};
+      const window = BrowserWindow.getAllWindows().find(window => new URL(window.webContents.getURL()).origin === origin);
+      const [cookie] = await window.webContents.session.cookies.get({ url: origin, name: 'session' });
+      return cookie && { httpOnly: cookie.httpOnly, sameSite: cookie.sameSite };
+    })()`,
+    awaitPromise: true,
+    returnByValue: true
+  });
+  assert.deepEqual(flags.result?.value, { httpOnly: true, sameSite: 'strict' });
+}
+
+async function request(page, path, status, body, { includeCsrf = true, method = body === undefined ? 'GET' : 'POST' } = {}) {
+  const result = await page.evaluate(async ({ path, body, includeCsrf, method }) => {
+    const headers = {};
+    if (body !== undefined) {
+      headers['content-type'] = 'application/json';
+      if (includeCsrf) {
+        const session = await (await globalThis.fetch('/api/auth/me')).json();
+        headers['x-csrf-token'] = session.csrfToken;
+      }
+    }
+    const response = await globalThis.fetch(path, {
+      method,
+      headers,
+      body: JSON.stringify(body)
+    });
+    return { status: response.status, body: await response.json() };
+  }, { path, body, includeCsrf, method });
+  assert.equal(result.status, status, path);
+  return result.body;
+}
+
 async function stop({ origin, owned, inspector, endpoint }) {
   owned.signal(owned.main, 'SIGTERM');
   await owned.drained(15000);
@@ -227,10 +268,29 @@ try {
   await stop(first);
 
   const second = await start();
-  await second.page.getByRole('button', { name: 'Sign In' }).waitFor();
-  await submit(second.page, 'Email', 'Sign In', '/api/auth/login', 200);
+  await login(second);
+  await request(second.page, '/api/business', 200, { name: 'Synthetic packaged business' }, { method: 'PUT' });
+  const customer = { name: 'Synthetic packaged qualification customer', type: 'individual' };
+  await request(second.page, '/api/customers', 403, customer, { includeCsrf: false });
+  const backups = '/api/admin/operations/backups/';
+  const { id: backup } = await request(second.page, backups + 'create', 200, {});
+  await request(second.page, backups + 'verify', 200, { id: backup });
+  const { staged } = await request(second.page, backups + 'stage', 200, { id: backup });
+  assert.match(staged, /^[0-9a-f-]{36}$/);
+  const { id: customerId } = await request(second.page, '/api/customers', 201, customer);
   await stop(second);
-  globalThis.console.log('PASS: packaged setup, login after restart, isolated SQLite, single instance, context isolation, sandboxed renderer, backend health and clean shutdown');
+
+  const restored = await start(`--crm-restore=${staged}`);
+  await login(restored);
+  const customerPath = `/api/customers/${customerId}`;
+  await request(restored.page, customerPath, 404);
+  await stop(restored);
+
+  const recovered = await start('--crm-recover-previous');
+  await login(recovered);
+  await request(recovered.page, customerPath, 200);
+  await stop(recovered);
+  globalThis.console.log('PASS: setup, restart authentication, cookie flags, CSRF, single instance, sandbox, loopback gating, backup, restore, previous-generation recovery and clean shutdown');
 } finally {
   await cleanup();
   await browser?.close();

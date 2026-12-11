@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+fail() {
+  printf 'Sales CRM System: %s\n' "$1" >&2
+  exit 1
+}
+
+if [[ -n "${ELECTRON_DISABLE_SANDBOX:-}" ]]; then
+  fail "Unsafe sandbox environment rejected."
+fi
+
+for arg in "$@"; do
+  case "${arg%%=*}" in
+    --no-sandbox|-no-sandbox|\
+    --disable-sandbox|-disable-sandbox|\
+    --disable-setuid-sandbox|-disable-setuid-sandbox|\
+    --disable-namespace-sandbox|-disable-namespace-sandbox|\
+    --disable-seccomp-filter-sandbox|-disable-seccomp-filter-sandbox|\
+    --disable-gpu-sandbox|-disable-gpu-sandbox)
+      fail "Unsafe sandbox argument rejected."
+      ;;
+  esac
+done
+
+if [[ "$EUID" -eq 0 ]]; then
+  fail "Running as root is not supported."
+fi
+
+if ! command -v unshare >/dev/null 2>&1; then
+  fail "The unshare utility is required."
+fi
+
+if ! unshare -Ur true 2>/dev/null; then
+  fail "User namespaces unavailable. Refusing to disable sandboxing."
+fi
+
+APPDIR="$(dirname "$(readlink -f "$0")")"
+export APPDIR
+
+export PATH="${APPDIR}:${APPDIR}/usr/sbin${PATH:+:${PATH}}"
+export XDG_DATA_DIRS="${APPDIR}/usr/share/${XDG_DATA_DIRS:+:${XDG_DATA_DIRS}}:/usr/share/gnome:/usr/local/share/:/usr/share/"
+export LD_LIBRARY_PATH="${APPDIR}/usr/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+export GSETTINGS_SCHEMA_DIR="${APPDIR}/usr/share/glib-2.0/schemas${GSETTINGS_SCHEMA_DIR:+:${GSETTINGS_SCHEMA_DIR}}"
+
+export APPIMAGE="${APPIMAGE:-$APPDIR/AppRun}"
+
+BIN="$APPDIR/sales-crm-system"
+
+[[ -x "$BIN" ]] || fail "Application executable missing."
+
+exec "$BIN" "$@"

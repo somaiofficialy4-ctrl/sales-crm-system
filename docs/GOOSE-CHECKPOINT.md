@@ -697,3 +697,38 @@ This supersedes earlier P10D next-action instructions.
 - No additional Codex usage during manual correction.
 - Strict Free Mode: USD 0.00 additional spending.
 - Next: P10D checkpoint commit, then P10E final qualification.
+
+## P10E manual review checkpoint
+
+- Status: release on hold. Started from clean `main` at `e12e15d`, version 1.0.0. See [P10E qualification and evidence](P10E-RELEASE-QUALIFICATION.md).
+- PASS: typecheck, ESLint, desktop build, syntax, Git diff, 260/260 Vitest checks across 22 files without duplicate Wine-cache discovery, 2/2 process lifecycle checks, and 3/3 sandboxed native X11 package modes. Final Linux runtime checks include isolated setup, reauthentication, session flags, CSRF, single instance, backup, restore, previous-generation recovery and listener cleanup.
+- FAIL: browser E2E stopped at 6/140 and 3/140 after Vite reload activity and navigation timeouts. The embedded AppImage desktop entry supplies `--no-sandbox`, and AppRun has a fallback that can add the same switch. The unsafe route was not executed.
+- Four hashes matched recorded values. The three application ASARs were identical. Fresh packaged-code comparison found an additional generated CSS utility and corresponding asset-reference changes. No production source, packaging config or installer artifact was changed.
+- BLOCKED: Debian system-wide installation and removal need approval, native FUSE needs the compatible FUSE 2 library, and native Windows needs a genuine x64 test environment. System printing was not tested.
+- Changed the browser and packaged Linux harnesses, README, desktop guide and this checkpoint. Added the qualification report, draft release notes and three-installer SHA256 manifest. No commit, push, tag or publication. USD 0.00 additional spending.
+- Next action: manual review, then correct the sandbox bypass in a new AppImage candidate, rerun browser tests alone and close the native installation, recovery, FUSE and printing gates described in the report.
+
+## P10E final available-host qualification — 2026-12-11
+
+This checkpoint supersedes the initial P10E release-hold results.
+
+- Secure AppImage launcher implemented and verified.
+- Tailwind and Vite packaging isolation corrected.
+- Vitest: 288/288 across 24 files.
+- Browser E2E: 140/140.
+- Process lifecycle: 2/2.
+- Combined validation: 430/430.
+- Packaging regressions: 31/31, included in Vitest.
+- Linux runtime: 4/4 modes and 16/16 startup cycles.
+- Final artifact integrity: 4/4.
+- Windows embedded payload: static inspection PASS.
+- Three application ASARs are byte-identical.
+- Combined Linux wrapper passed simulated regression tests.
+- Real combined packaging build remains untested.
+- Native Windows, native FUSE, system-wide Debian installation
+  and physical printing remain unqualified.
+- Windows installer and executable are unsigned.
+- Final documentation and checksum manifest updated.
+- Additional spending: USD 0.00.
+- Next: final source review, commit and verified backup.
+- Publication requires explicit approval.

@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
+import { createServer } from 'node:net';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
@@ -47,6 +48,14 @@ async function waitFor(url) {
 const root = process.cwd();
 
 try {
+  // Refuse to drive an existing development server with synthetic credentials.
+  for (const port of [3000, 5173]) {
+    const probe = createServer().listen(port, '127.0.0.1');
+    await once(probe, 'listening');
+    const closed = once(probe, 'close');
+    probe.close();
+    await closed;
+  }
   const started = performance.now();
 
   start(
@@ -102,6 +111,7 @@ try {
 
   browser = await chromium.launch({
     executablePath: '/usr/bin/google-chrome',
+    chromiumSandbox: true,
     headless: true
   });
 
