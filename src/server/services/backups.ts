@@ -18,7 +18,7 @@ function fingerprint(db: DatabaseSync) {
   `).all());
 }
 
-function verify(candidate: DatabaseSync, expected: DatabaseSync, business: string) {
+function verify(candidate: DatabaseSync, expected: DatabaseSync, business?: string) {
   if (candidate.prepare('PRAGMA user_version').get()?.user_version !== schemaVersion ||
       fingerprint(candidate) !== fingerprint(expected)) throw new Error('Backup schema does not match');
   const integrity = candidate.prepare('PRAGMA integrity_check').all();
@@ -27,7 +27,7 @@ function verify(candidate: DatabaseSync, expected: DatabaseSync, business: strin
     throw new Error('Backup integrity check failed');
   }
   const ownership = candidate.prepare('SELECT id FROM businesses LIMIT 2').all();
-  if (ownership.length !== 1 || ownership[0].id !== business) throw new Error('Backup business does not match');
+  if (ownership.length !== 1 || (business !== undefined && ownership[0].id !== business)) throw new Error('Backup business does not match');
   const mismatch = candidate.prepare(`
     SELECT 1 FROM products p WHERE p.stock_quantity IS NOT COALESCE((
       SELECT m.quantity_after FROM inventory_movements m WHERE m.business_id = p.business_id
@@ -37,9 +37,24 @@ function verify(candidate: DatabaseSync, expected: DatabaseSync, business: strin
   if (mismatch) throw new Error('Backup inventory balances do not match the ledger');
 }
 
+export function verifyDatabaseSnapshot(path: string, expected: DatabaseSync, business?: string, requireNoSessions = false) {
+  const candidate = new DatabaseSync(path, { readOnly: true });
+  try {
+    candidate.exec('PRAGMA trusted_schema = OFF');
+    verify(candidate, expected, business);
+    if (requireNoSessions && (
+      candidate.prepare('PRAGMA journal_mode').get()?.journal_mode !== 'delete' ||
+      candidate.prepare('SELECT 1 FROM sessions LIMIT 1').get()
+    )) throw new Error('Restore snapshot must be standalone and contain no sessions');
+  } finally {
+    candidate.close();
+  }
+}
+
 export function verifyStagedRestore(
   path: string,
-  originalPath: string
+  originalPath: string,
+  options: { requireNoSessions?: boolean } = {}
 ) {
   const original = new DatabaseSync(originalPath, { readOnly: true });
   try {
@@ -49,19 +64,13 @@ export function verifyStagedRestore(
       throw new Error('Original business configuration is invalid');
     }
 
-    const candidate = new DatabaseSync(path, { readOnly: true });
-    try {
-      candidate.exec('PRAGMA trusted_schema = OFF');
-      verify(candidate, original, String(businesses[0].id));
-    } finally {
-      candidate.close();
-    }
+    verifyDatabaseSnapshot(path, original, String(businesses[0].id), options.requireNoSessions);
   } finally {
     original.close();
   }
 }
 
-export function backupService(db: DatabaseSync, directory: string) {
+export function backupService(db: DatabaseSync, directory: string, checkSnapshot?: (path: string) => void) {
   let busy = false;
 
   async function copy(source: DatabaseSync, path: string, business: string) {
@@ -118,7 +127,8 @@ export function backupService(db: DatabaseSync, directory: string) {
         }
         if (!id || !idPattern.test(id)) throw new Error('Invalid backup identifier');
         const path = join(directory, `backup-${id}.sqlite`);
-        if (!(await lstat(path)).isFile()) throw new Error('Backup file is invalid');
+        if (checkSnapshot) checkSnapshot(path);
+        else if (!(await lstat(path)).isFile()) throw new Error('Backup file is invalid');
         const snapshot = new DatabaseSync(path, { readOnly: true });
         try {
           snapshot.exec('PRAGMA trusted_schema = OFF');

@@ -140,7 +140,12 @@ export function createApp(db: DatabaseSync, options: OperationsOptions & { allow
     });
   });
 
-  app.post('/api/auth/setup', authLimiter, async (req, res) => {
+  function trackAuth(handler: (req: Request, res: Response) => Promise<void>) {
+    const track = options.trackDatabaseWork;
+    return track ? (req: Request, res: Response) => track(() => handler(req, res)) : handler;
+  }
+
+  app.post('/api/auth/setup', authLimiter, trackAuth(async (req, res) => {
     const parsed = credentialsSchema.safeParse(req.body);
 
     if (!parsed.success) {
@@ -180,9 +185,9 @@ export function createApp(db: DatabaseSync, options: OperationsOptions & { allow
     }
 
     res.status(201).json({ message: 'Administrator created' });
-  });
+  }));
 
-  app.post('/api/auth/login', authLimiter, async (req, res) => {
+  app.post('/api/auth/login', authLimiter, trackAuth(async (req, res) => {
     const parsed = credentialsSchema.safeParse(req.body);
 
     if (!parsed.success) {
@@ -255,7 +260,7 @@ export function createApp(db: DatabaseSync, options: OperationsOptions & { allow
       role: user.role,
       csrfToken
     });
-  });
+  }));
 
   app.get('/api/auth/me', (req, res) => {
     const session = getSession(req);

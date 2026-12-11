@@ -1,10 +1,12 @@
-import { app, BrowserWindow, dialog, session } from 'electron';
+import { app, BrowserWindow, dialog, Menu, session } from 'electron';
 import { URL, fileURLToPath } from 'node:url';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import process from 'node:process';
-import { desktopProfileDirectory, desktopRequestHeader, startDesktopBackend } from '../../dist/desktop/backend.js';
+import { desktopDataDirectory, desktopRequestHeader, privateDirectory, recoveryArgument, startDesktopBackend } from '../../dist/desktop/backend.js';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
+let dataDirectory;
+let recovery;
 let starting;
 let window;
 let quitting = false;
@@ -12,14 +14,14 @@ let stopped = false;
 
 function showStartupError() {
   if (!quitting) {
-    dialog.showErrorBox('Sales CRM Desktop', 'Desktop startup failed. Check the build and desktop data directory.');
+    dialog.showErrorBox('Sales CRM Desktop', 'Desktop startup failed. Check the build and desktop data directory. See P10-DESKTOP.md for database recovery.');
     app.exit(1);
   }
 }
 
 function isDesktopUrl(url, origin) {
-  const parsed = new URL(url);
-  return parsed.protocol === 'http:' && parsed.origin === origin;
+  const parsed = URL.parse(url);
+  return parsed?.protocol === 'http:' && parsed.origin === origin;
 }
 
 function configureSession(origin, secret) {
@@ -39,7 +41,8 @@ function configureSession(origin, secret) {
 }
 
 async function openDesktop() {
-  starting = startDesktopBackend(root, join(root, 'dist', 'client'));
+  Menu.setApplicationMenu(null);
+  starting = startDesktopBackend(dataDirectory, join(root, 'dist', 'client'), recovery);
   const { origin, secret } = await starting;
   if (quitting) return;
 
@@ -60,6 +63,7 @@ async function openDesktop() {
   const denyOutside = event => {
     if (!isDesktopUrl(event.url, origin)) event.preventDefault();
   };
+  window.webContents.on('will-attach-webview', event => event.preventDefault());
   window.webContents.on('will-frame-navigate', denyOutside);
   window.webContents.on('will-redirect', denyOutside);
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -86,12 +90,14 @@ function quitWithBackend(event) {
 }
 
 try {
-  process.umask(0o077);
-  const profile = desktopProfileDirectory(root);
+  if (process.platform !== 'win32') process.umask(0o077);
+  recovery = recoveryArgument(process.argv.slice(app.isPackaged ? 1 : 2));
+  dataDirectory = desktopDataDirectory(app.isPackaged ? dirname(app.getPath('exe')) : root, app.isPackaged);
+  const profile = privateDirectory(join(dataDirectory, 'profile'));
   app.setPath('userData', profile);
   app.setPath('sessionData', profile);
   if (!app.requestSingleInstanceLock()) {
-    app.quit();
+    app.exit(recovery ? 1 : 0);
   } else {
     app.on('second-instance', () => {
       if (window?.isMinimized()) window.restore();
@@ -99,8 +105,8 @@ try {
     });
     app.on('window-all-closed', () => app.quit());
     app.on('before-quit', quitWithBackend);
-    process.once('SIGINT', () => app.quit());
-    process.once('SIGTERM', () => app.quit());
+    process.on('SIGINT', () => app.quit());
+    process.on('SIGTERM', () => app.quit());
     app.whenReady().then(() => {
       if (!quitting) return openDesktop();
     }).catch(async () => {

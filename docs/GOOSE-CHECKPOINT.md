@@ -2,7 +2,7 @@
 
 ## Current status
 
-P10A implementation and native Linux validation are complete on main at baseline `0460ae8`. See the final entry below.
+P10B implementation and targeted validation are complete on main at baseline `b45edde`. See the final entry below.
 
 ## Historical status — Batch 03B.1
 
@@ -595,3 +595,30 @@ This supersedes all earlier next-action instructions.
 - Electron's automatic binary download stalled. The official archive was verified against its published SHA-256 and installed locally, then the native smoke passed with the standard launcher.
 - Updated `docs/P10-DESKTOP.md` with actual results. No production database contents accessed, global packages installed, commit, push, deployment or packaging performed. USD 0.00 additional cost.
 - P10A work stops here.
+
+## P10B desktop security, storage and recovery
+
+- Added packaged Linux and Windows per-user storage paths, private directory and file checks, and explicit restore activation and previous-generation recovery. Preserved the development data root, profile and browser startup path.
+- Hardened the desktop single-instance lock and default menu. Desktop shutdown now waits for outstanding async DB work even if its HTTP request disconnected.
+- Typecheck, lint, desktop build and Git diff check passed. Focused Vitest suites passed 13/13 across desktop and shared operations. The preflight corrections addressed a TypeScript lib mismatch in the test harness and expected SQLite sidecars.
+- Native Electron on Linux x64 under Xvfb passed security, single instance, invoice PDF rendering, CSV attachment download, staged restore, persistence, recovery and clean exit. The first smoke generated the CSV but its assertion expected an unquoted header. The corrected assertion and complete rerun passed.
+- Existing browser and desktop records were not accessed. No dependencies, packaging, commit, push or public release. Additional cost USD 0.00.
+- Deferred to final qualification: packaged Linux, native Windows, system print dialogs and physical printing, Windows power-loss behavior and comprehensive regression suites. P10B work stops here.
+
+## P10B final manual validation
+
+- Source review completed for storage, recovery, Electron security, backend shutdown and backup operations.
+- Normal desktop startup now validates the current schema version, schema fingerprint, quick check and foreign keys.
+- Added two regression tests for modified schemas and unsupported versions.
+- Desktop tests: 10/10 PASS.
+- Operations tests: 5/5 PASS.
+- Combined focused validation: 15/15 PASS.
+- Typecheck, lint, desktop build and Git diff check passed.
+- Client build: 675 ms. Desktop backend build: 66 ms.
+- No database schema migration or new dependencies.
+- Future desktop schema upgrades require an explicit migration strategy.
+- Native Linux validation remains as previously recorded.
+- Full regression testing, packaged builds, native Windows and physical printing remain pending.
+- Manual corrections completed without Codex usage.
+- Strict Free Mode: USD 0.00 additional cost.
+- Next: P10B checkpoint commit, then P10C Linux packaging.

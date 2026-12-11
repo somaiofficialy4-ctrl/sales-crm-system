@@ -18,7 +18,13 @@ const configSchema = z.object({
   reminders: reminderSettings
 }).strict();
 
-export type OperationsOptions = { backupDirectory?: string; providerFetch?: typeof fetch };
+export type TrackDatabaseWork = (run: () => Promise<void>) => Promise<void>;
+export type OperationsOptions = {
+  backupDirectory?: string;
+  providerFetch?: typeof fetch;
+  trackDatabaseWork?: TrackDatabaseWork;
+  checkBackupFile?: (path: string) => void;
+};
 type Dependencies = {
   getSession: (req: Request) => { id: string; csrf_token: string; role: string } | undefined;
   businessId: () => string | undefined;
@@ -33,7 +39,7 @@ function validate<T>(schema: z.ZodType<T>, value: unknown): T {
 
 export function registerOperations(app: Express, db: DatabaseSync, deps: Dependencies, options: OperationsOptions) {
   const provider = assistantProvider(options.providerFetch);
-  const backups = options.backupDirectory ? backupService(db, options.backupDirectory) : undefined;
+  const backups = options.backupDirectory ? backupService(db, options.backupDirectory, options.checkBackupFile) : undefined;
   const limiter = rateLimit({ windowMs: 60_000, limit: 12, standardHeaders: true, legacyHeaders: false,
     message: { error: 'Too many local provider requests' } });
   const admin = '/api/admin/operations';
@@ -52,7 +58,7 @@ export function registerOperations(app: Express, db: DatabaseSync, deps: Depende
   }
 
   function route(administrator: boolean, run: (req: Request, context: ReturnType<typeof scope>) => unknown) {
-    return async (req: Request, res: import('express').Response) => {
+    async function handler(req: Request, res: import('express').Response) {
       try {
         const result = await run(req, scope(req, administrator));
         res.json(result);
@@ -60,7 +66,9 @@ export function registerOperations(app: Express, db: DatabaseSync, deps: Depende
         if (!(error instanceof FinancialError) && !(error instanceof ProviderError)) throw error;
         res.status(error.status).json({ error: error.message });
       }
-    };
+    }
+    const track = options.trackDatabaseWork;
+    return track ? (req: Request, res: import('express').Response) => track(() => handler(req, res)) : handler;
   }
 
   function config(business: string) {

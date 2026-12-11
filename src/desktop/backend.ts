@@ -1,6 +1,6 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
-import { accessSync, constants, lstatSync, mkdirSync } from 'node:fs';
+import { accessSync, constants } from 'node:fs';
 import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
 import express from 'express';
@@ -8,48 +8,42 @@ import { createApp } from '../server/app';
 import { openDatabase } from '../server/database/index';
 import { scheduleReminderScans } from '../server/services/reminders';
 
+import { desktopDataDirectory, privateDirectory } from './storage';
+import { checkStandaloneSnapshot, prepareDesktopDatabase, recoveryArgument } from './recovery';
+import type { Recovery } from './recovery';
+import type { TrackDatabaseWork } from '../server/routes-operations';
+
+export { desktopDataDirectory, privateDirectory, recoveryArgument };
 export const desktopRequestHeader = 'x-crm-desktop-key';
 
-function privateDirectory(path: string) {
-  mkdirSync(path, { recursive: true, mode: 0o700 });
-  const stat = lstatSync(path);
-  if (!stat.isDirectory() || (process.platform !== 'win32' && (stat.mode & 0o077) !== 0)) {
-    throw new Error('Desktop data requires a private directory');
-  }
-  return path;
-}
-
-export function desktopDataDirectory(projectRoot: string) {
-  return privateDirectory(join(projectRoot, '.desktop-development'));
-}
-
-export function desktopProfileDirectory(projectRoot: string) {
-  return privateDirectory(join(desktopDataDirectory(projectRoot), 'profile'));
-}
-
-function databasePath(directory: string) {
-  const path = join(directory, 'desktop.sqlite');
-  for (const suffix of ['', '-wal', '-shm', '-journal']) {
-    const stat = lstatSync(path + suffix, { throwIfNoEntry: false });
-    if (stat && (!stat.isFile() || stat.nlink !== 1)) {
-      throw new Error('Desktop database and sidecars must be regular, unlinked files');
-    }
-  }
-  return path;
-}
-
-export async function startDesktopBackend(projectRoot: string, clientDirectory: string) {
+export async function startDesktopBackend(directory: string, clientDirectory: string, recovery?: Recovery) {
   const index = resolve(clientDirectory, 'index.html');
   accessSync(index, constants.R_OK);
-  const directory = desktopDataDirectory(projectRoot);
+  privateDirectory(directory);
   const backupDirectory = privateDirectory(join(directory, 'backups'));
   const secret = randomBytes(32).toString('hex');
   const expected = Buffer.from(secret);
-  const db = openDatabase(databasePath(directory));
+  const db = openDatabase(prepareDesktopDatabase(directory, backupDirectory, recovery));
   let origin: string | undefined;
 
+  let shuttingDown = false;
+  const pending = new Set<Promise<void>>();
+  const trackDatabaseWork: TrackDatabaseWork = async run => {
+    if (shuttingDown) throw new Error('Desktop backend is shutting down');
+    const work = run();
+    pending.add(work);
+    try {
+      await work;
+    } finally {
+      pending.delete(work);
+    }
+  };
+
   try {
-    const app = createApp(db, { backupDirectory, allowOrigin: value => value === origin });
+    const app = createApp(db, {
+      backupDirectory, allowOrigin: value => value === origin,
+      checkBackupFile: checkStandaloneSnapshot, trackDatabaseWork
+    });
     app.use(express.static(clientDirectory, { index: false, redirect: false }));
     app.get('/{*path}', (req, res, next) => {
       if (!req.get('accept')?.includes('text/html')) {
@@ -65,6 +59,10 @@ export async function startDesktopBackend(projectRoot: string, clientDirectory: 
           typeof key !== 'string' || Buffer.byteLength(key) !== expected.length ||
           !timingSafeEqual(Buffer.from(key), expected)) {
         res.writeHead(403).end();
+        return;
+      }
+      if (shuttingDown) {
+        res.writeHead(503, { Connection: 'close' }).end();
         return;
       }
       app(req, res);
@@ -86,21 +84,21 @@ export async function startDesktopBackend(projectRoot: string, clientDirectory: 
       origin,
       secret,
       close() {
-        closing ??= new Promise<void>((resolve, reject) => {
+        shuttingDown = true;
+        closing ??= (async () => {
           stopReminders();
           const deadline = setTimeout(() => server.closeAllConnections(), 5000);
           deadline.unref();
-          server.close(error => {
+          try {
+            await new Promise<void>((resolve, reject) => {
+              server.close(error => error ? reject(error) : resolve());
+            });
+          } finally {
             clearTimeout(deadline);
-            try {
-              db.close();
-              if (error) reject(error);
-              else resolve();
-            } catch (closeError) {
-              reject(closeError);
-            }
-          });
-        });
+            await Promise.allSettled(pending);
+            db.close();
+          }
+        })();
         return closing;
       }
     };
