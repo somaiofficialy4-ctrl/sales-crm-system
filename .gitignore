@@ -15,3 +15,5 @@ playwright-report/
 test-results/
 
 .desktop-development/
+
+.packaging-cache/

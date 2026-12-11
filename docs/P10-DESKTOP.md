@@ -1,4 +1,4 @@
-# P10A–P10B Electron Desktop
+# Sales CRM System Desktop
 
 ## Development startup
 
@@ -36,10 +36,31 @@ To switch back to the recorded previous database, close the app and run `npm run
 
 The renderer uses context isolation and the Chromium sandbox with Node integration and webviews disabled. The main process provides no preload bridge or application IPC. It denies new windows, cross-origin navigation, webview attachment and permission requests. The standard Electron application menu is removed. The renderer session sends a random per-launch header to the desktop origin. Express receives requests only when the header and Host match. CRM authentication, roles, rate limits, CSRF protection and Helmet headers continue to apply. Desktop mutations accept only the assigned desktop origin.
 
+## P10C Linux x64 packaging
+
+The pinned [electron-builder](https://www.electron.build/v26/docs/) development dependency builds the Linux x64 packages with `npm run package:linux`. Both `sales-crm-system_1.0.0_amd64.deb` and `Sales-CRM-System-1.0.0-x86_64.AppImage` are present under `dist/release/`. All three Linux packaged runtime smoke tests passed on native X11.
+
+The smoke harness uses synthetic home and XDG directories and isolates each launch's process session and temporary directory. It identifies the owned Electron PID over raw Chromium CDP before initializing Playwright. The Electron main inspector checks the actual window's context-isolation preference. Shutdown checks the process session and all three loopback listeners before separately requiring exit status 0 from the launcher.
+
+From the project root in a terminal on the native X11 desktop, run each qualification separately:
+
+```bash
+mkdir -p dist/p10c-deb dist/p10c-appimage
+dpkg-deb -x dist/release/sales-crm-system_1.0.0_amd64.deb dist/p10c-deb
+npm run test:packaged:linux -- 'dist/p10c-deb/opt/Sales CRM System/sales-crm-system'
+
+npm run test:packaged:linux -- dist/release/Sales-CRM-System-1.0.0-x86_64.AppImage
+
+(cd dist/p10c-appimage && ../release/Sales-CRM-System-1.0.0-x86_64.AppImage --appimage-extract)
+npm run test:packaged:linux -- dist/p10c-appimage/squashfs-root/sales-crm-system
+```
+
+The AppImage command tests the runtime in extract-and-run mode. It requires the generated AppRun's unprivileged user-namespace probe to succeed. The final command tests the explicitly extracted Electron payload with the AppImage runtime and AppRun bypassed. Prefix a run with `DEBUG=pw:protocol` to trace the initialization commands if Playwright stalls. The revised harness waits for the CRM setup or login page before attaching Playwright. Native X11 qualification passed for all three packaged runtime modes.
+
 ## Remaining work
 
-- Qualify a packaged Linux application and a native Windows build, including Windows ACL inheritance and interruption durability. Verify the system print dialog and printer output.
-- Implement installers and qualify signing and release updates.
+- Qualify Debian system-wide installation, native AppImage FUSE execution and a native Windows build, including Windows ACL inheritance and interruption durability. Verify the system print dialog and printer output.
+- Implement the Windows installer and qualify signing and release updates.
 - Decide whether a later development phase needs hot reload or persistent desktop login.
 
 ## P10B validation
@@ -64,3 +85,29 @@ Native validation passed on Linux x64 under Xvfb using the project-local [Electr
 The first runtime download stalled. The official Linux archive passed the release SHA-256 check and was provisioned through Electron’s installer using a temporary loopback mirror. The native smoke passed again with the standard local launcher and no runtime override.
 
 The desktop build and all three focused desktop integration tests passed. The previously recorded full run remains 250 automated tests and 140 browser checks. This native validation run exercised only the desktop tests.
+
+
+## P10C final Linux validation
+
+- Linux x64 DEB and AppImage version 1.0.0 built successfully.
+- Native X11 extracted Debian runtime: PASS.
+- Native X11 AppImage extract-and-run runtime: PASS.
+- Native X11 extracted AppImage executable: PASS.
+- All three runs passed administrator setup, authenticated login after restart, isolated SQLite, single-instance protection, context isolation, renderer sandbox, backend health and clean shutdown.
+- Process cleanup and launcher exit status 0 verified.
+- Playwright startup timing issue resolved in the qualification runs by waiting for application page readiness before attachment.
+- Standalone process lifecycle regressions: 2/2 PASS.
+- Previously completed Vitest suite: 257/257 PASS.
+- Final syntax, typecheck, ESLint and Git diff checks passed.
+- No production security settings weakened.
+- Debian system-wide installation and native AppImage FUSE execution remain pending for P10E.
+- Windows installer implementation remains pending for P10D.
+
+### Final Linux artifact SHA256
+
+- sales-crm-system_1.0.0_amd64.deb:
+  `b1dd8eb7434c12bc1149115679c89f8be0b9b59373f8aa6af8323a7d6ebc4196`
+- Sales-CRM-System-1.0.0-x86_64.AppImage:
+  `ef30f110a76c506c07fa6478ce1a4c2f089d1ba4b1a634b3cbb35f22f6bc7413`
+
+Additional spending: USD 0.00.

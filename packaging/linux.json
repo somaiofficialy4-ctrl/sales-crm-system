@@ -1,0 +1,39 @@
+{
+  "appId": "com.salescrmsystem.desktop",
+  "productName": "Sales CRM System",
+  "electronVersion": "45.7.0",
+  "npmRebuild": false,
+  "directories": {
+    "output": "dist/release"
+  },
+  "files": [
+    "src/desktop/main.mjs",
+    "dist/desktop/backend.js",
+    "dist/client/**/*",
+    "!**/*.map"
+  ],
+  "linux": {
+    "target": [
+      "deb",
+      "AppImage"
+    ],
+    "executableName": "sales-crm-system",
+    "icon": "packaging/icon.png",
+    "category": "Office",
+    "desktop": {
+      "entry": {
+        "StartupWMClass": "sales-crm-system",
+        "Keywords": "CRM;Sales;Inventory;Invoices;"
+      }
+    },
+    "syncDesktopName": true
+  },
+  "deb": {
+    "artifactName": "sales-crm-system_${version}_amd64.deb",
+    "maintainer": "Sales CRM System Maintainers <maintainers@salescrmsystem.invalid>",
+    "packageCategory": "office"
+  },
+  "appImage": {
+    "artifactName": "Sales-CRM-System-${version}-x86_64.AppImage"
+  }
+}

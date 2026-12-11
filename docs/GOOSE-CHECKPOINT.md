@@ -622,3 +622,49 @@ This supersedes all earlier next-action instructions.
 - Manual corrections completed without Codex usage.
 - Strict Free Mode: USD 0.00 additional cost.
 - Next: P10B checkpoint commit, then P10C Linux packaging.
+
+## P10C Linux x64 packaging attempt
+
+- Status: BLOCKED. Started with a clean working tree on `main` at `1f17af4`.
+- Created draft electron-builder Linux configuration, original SVG and PNG launcher icon, and an isolated synthetic packaged smoke harness. Updated the desktop documentation and ignored the local npm download cache.
+- Stopped after two installation attempts for the exact project-local dev dependency `electron-builder@26.15.3`. npm returned `ETIMEDOUT` downloading `fs-extra-7.0.1.tgz`, then `undici-6.29.2.tgz` on the cached, lower-concurrency retry. The existing package manifest and lockfile are unchanged.
+- Typecheck, ESLint, desktop build, smoke script syntax and Git diff check passed. Focused desktop and operations suites passed 15/15 with authorized loopback access. The initial sandboxed run failed to bind loopback. The comprehensive suite remains deferred to P10E.
+- No DEB or AppImage was generated or tested. Checksums, package inspection and packaged security, startup and shutdown verification remain pending. This build host lacks `/dev/fuse`.
+- Next action: after registry access is reliable, install and lock the pinned package, wire version and npm scripts, build both artifacts, inspect their contents, verify hashes and run each artifact with the isolated smoke harness. Qualify the AppImage in extract-and-run mode on this host.
+- Existing browser and desktop development records were not accessed. No commit, push, publication, system installation or additional spending. USD 0.00.
+
+### P10C packaged smoke follow-up
+
+- Both Linux artifacts are now present under `dist/release/`; this supersedes the earlier artifact and dependency status.
+- Replaced Chromium execution-context name polling with a test-only loopback Node inspector query for the actual CRM window's Electron `getLastWebPreferences().contextIsolation`. The sandboxed app has no preload script. Chromium's list of named live contexts is insufficient to determine the Electron window preference.
+- Extracted the DEB locally and ran the harness twice under Xvfb. Both Chromium WebSocket handshakes completed, then Playwright's `connectOverCDP` timed out after 30 seconds before the harness reached the new assertion. The second run captured Electron's startup output and confirmed that both loopback inspector listeners started. Stopped after the second failure. AppImage smoke remains pending.
+- Next action: trace the browser-side CDP handshake to identify which request stalls, then verify that the preference assertion accepts the packaged configuration and rejects `false` in a disposable test fixture.
+- No production source or security settings changed, no real databases accessed, no system-wide installation, and USD 0.00 additional spending.
+
+### P10C process ownership and AppImage cleanup
+
+- The user reported a complete native X11 DEB pass with the previous harness. The revised harness was exercised twice on native X11. Attempt one identified Electron and successfully queried raw Chromium CDP, then Playwright timed out. Attempt two failed at an early main-inspector PID query before it could exercise Playwright's `noDefaults` option. Both recorded Electron/launcher PIDs were gone after cleanup. No further native attempt under the two-attempt limit.
+- PID discovery now uses raw Chromium CDP before Playwright. Each primary, duplicate and restart launch has a dedicated Linux session, cwd and TMPDIR. Cleanup rescans owned processes, escalates to SIGKILL when necessary and retains a fixture if processes cannot be drained. Successful shutdown separately requires closed listeners and launcher status 0.
+- Reproduced wrapper 127 using the packaged AppImage's runtime prefix and a synthetic SquashFS payload. With a shared TMPDIR, both wrappers used the same extraction directory. The duplicate exited 0 and removed the directory. The primary payload explicitly exited 0, but its wrapper reported a cleanup failure and exited 127. Separate TMPDIRs yielded 0 for both wrappers.
+- Added two standalone regressions in `tests/e2e/packaged-linux-processes.regression.mjs`. Next native action, after review, is to run the three separate commands in `docs/P10-DESKTOP.md`. The revised DEB run, actual AppImage launcher, explicitly extracted payload and Playwright initialization remain unqualified.
+- Scope is harness and documentation. USD 0.00 additional spending.
+- Final checks passed: Node syntax checks, typecheck, ESLint, build, Git diff whitespace checks, standalone lifecycle regressions (2/2), and the full Vitest rerun with two workers (257/257 across 21 files). The initial full run reported four five-second timeouts and discovered the standalone test under its former filename. The standalone regression now runs outside Vitest discovery.
+
+
+## P10C final manual validation
+
+- Status: implementation and packaged runtime qualification COMPLETE.
+- Earlier BLOCKED and pending entries are historical and superseded by this checkpoint.
+- Linux x64 DEB and AppImage v1.0.0 generated.
+- All three native X11 packaged runtime tests passed.
+- Administrator setup, restart login, persistence, security, single instance and clean shutdown verified.
+- Playwright readiness guard added without modifying production application security.
+- Standalone lifecycle regressions: 2/2 PASS.
+- Previously completed Vitest suite: 257/257 PASS.
+- Syntax, typecheck, lint and Git diff checks passed.
+- Final artifact SHA256 checksums recorded in docs/P10-DESKTOP.md.
+- No remaining test processes detected.
+- Debian system-wide installation and native FUSE execution deferred to P10E.
+- No new Codex usage during final manual corrections.
+- Strict Free Mode: USD 0.00 additional cost.
+- Next: P10C checkpoint commit, then P10D Windows installer.

@@ -8,7 +8,8 @@ export default [
       'dist/**',
       'data/**',
       'backups/**',
-      'coverage/**'
+      'coverage/**',
+      '.packaging-cache/**'
     ]
   },
   js.configs.recommended,
